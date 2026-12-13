@@ -400,7 +400,9 @@ export async function upsertAlert(db, alert) {
       impact_description = EXCLUDED.impact_description,
       manual_steps_json = EXCLUDED.manual_steps_json,
       auto_actions_json = EXCLUDED.auto_actions_json,
-      status = CASE WHEN alerts.status = 'resolved' THEN 'open' ELSE alerts.status END,
+      status = CASE WHEN alerts.status IN ('resolved', 'mitigated') THEN 'open' ELSE alerts.status END,
+      resolved_at = CASE WHEN alerts.status IN ('resolved', 'mitigated') THEN NULL ELSE alerts.resolved_at END,
+      resolved_by = CASE WHEN alerts.status IN ('resolved', 'mitigated') THEN NULL ELSE alerts.resolved_by END,
       occurrence_count = alerts.occurrence_count + 1,
       last_seen_at = EXCLUDED.last_seen_at
     RETURNING id, (xmax = 0) AS is_new

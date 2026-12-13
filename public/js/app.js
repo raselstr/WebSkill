@@ -50,6 +50,11 @@ const stepupPwGroup = document.getElementById('stepup-password-group');
 const stepupTotpGroup = document.getElementById('stepup-totp-group');
 const stepupPwInput = document.getElementById('stepup-password');
 const stepupTotpInput = document.getElementById('stepup-totp');
+let websiteHealthTimer = null;
+let websiteHealthPolling = false;
+let previousDownWebsiteIds = null;
+let previousWebsiteIssueIds = null;
+let previousMonitoredWebsiteCount = 0;
 
 // Reset dialog returnValue on close (per modern-web-guidance dialog rule)
 for (const dlg of [incidentDialog, logsDialog, confirmDialog, stepupDialog]) {
@@ -104,6 +109,70 @@ export function showToast(message, variant = 'info') {
       toast.remove();
     }
   }, 5500);
+}
+
+async function pollWebsiteHealth() {
+  if (websiteHealthPolling) return;
+  websiteHealthPolling = true;
+  try {
+    const health = await apiFetch('/api/website-health');
+    const downSites = health.issues.filter((site) => site.last_status === 'down');
+    const downIds = new Set(downSites.map((site) => Number(site.id)));
+    const issueIds = new Set(health.issues.map((site) => Number(site.id)));
+    const newlyDown = previousDownWebsiteIds === null
+      ? downSites
+      : downSites.filter((site) => !previousDownWebsiteIds.has(Number(site.id)));
+    const newlyDegraded = health.issues.filter((site) => site.last_status === 'degraded' &&
+      (previousWebsiteIssueIds === null || !previousWebsiteIssueIds.has(Number(site.id))));
+    const allAffected = health.monitored > 0 && health.issues.length === health.monitored;
+    const allWereAffected = health.monitored === previousMonitoredWebsiteCount &&
+      previousMonitoredWebsiteCount > 0 && previousWebsiteIssueIds?.size === previousMonitoredWebsiteCount;
+    let notification = '';
+    let notificationVariant = downSites.length ? 'danger' : 'warn';
+    if (allAffected && !allWereAffected) {
+      notification = downSites.length === health.monitored
+        ? `Semua ${health.monitored} website yang dipantau tidak dapat diakses. Buka Website & Solusi untuk diagnosis dan pemulihan.`
+        : `Semua ${health.monitored} website yang dipantau mengalami kendala; ${downSites.length} tidak dapat diakses. Buka Website & Solusi untuk diagnosis.`;
+    } else if (newlyDown.length) {
+      const names = newlyDown.slice(0, 4).map((site) => site.name).join(', ');
+      const remaining = newlyDown.length > 4 ? `, dan ${newlyDown.length - 4} lainnya` : '';
+      notification = `Website tidak dapat diakses: ${names}${remaining}. Buka Website & Solusi untuk diagnosis.`;
+    } else if (newlyDegraded.length) {
+      const names = newlyDegraded.slice(0, 4).map((site) => `${site.name} (HTTP ${site.last_http_code || '4xx'})`).join(', ');
+      const remaining = newlyDegraded.length > 4 ? `, dan ${newlyDegraded.length - 4} lainnya` : '';
+      notification = `Website merespons dengan kendala: ${names}${remaining}. Buka Website & Solusi untuk pemeriksaan.`;
+      notificationVariant = 'warn';
+    }
+
+    if (notification && document.querySelector('dialog[open]')) {
+      return;
+    }
+    previousDownWebsiteIds = downIds;
+    previousWebsiteIssueIds = issueIds;
+    previousMonitoredWebsiteCount = health.monitored;
+    if (notification) showToast(notification, notificationVariant);
+  } catch {
+    // Keep the app usable if a periodic availability check fails.
+  } finally {
+    websiteHealthPolling = false;
+  }
+}
+
+function startWebsiteHealthPolling() {
+  if (websiteHealthTimer) clearInterval(websiteHealthTimer);
+  previousDownWebsiteIds = null;
+  previousWebsiteIssueIds = null;
+  previousMonitoredWebsiteCount = 0;
+  pollWebsiteHealth();
+  websiteHealthTimer = setInterval(pollWebsiteHealth, 30000);
+}
+
+function stopWebsiteHealthPolling() {
+  if (websiteHealthTimer) clearInterval(websiteHealthTimer);
+  websiteHealthTimer = null;
+  previousDownWebsiteIds = null;
+  previousWebsiteIssueIds = null;
+  previousMonitoredWebsiteCount = 0;
 }
 
 export function confirmAction(message) {
@@ -165,6 +234,7 @@ function remediationWarning(actionType) {
     BLOCK_IP_NPM: 'Memblokir alamat ini pada semua website yang dilayani Nginx Proxy Manager. Pastikan alamat ini bukan milik pengguna sah, kantor, VPN, atau pemantau resmi.',
     BLOCK_PORT_UFW: 'Menutup port pada firewall. Port yang dipakai SSH dan dashboard dilindungi otomatis, tetapi layanan lain yang memakai port ini akan tidak dapat diakses.',
     RESTART_CONTAINER: 'Menghentikan lalu menyalakan ulang container. Aplikasi di dalamnya akan terputus sementara dan permintaan yang sedang berjalan bisa gagal.',
+    RECOVER_WEBSITE: 'Menguji website terlebih dahulu, me-restart container yang sudah terhubung hanya jika website masih gagal, lalu memeriksa kembali aksesnya. Pengguna dapat mengalami gangguan singkat selama restart.',
     TERMINATE_DB_SESSION: 'Memutus koneksi database yang dipilih. Transaksi yang belum selesai dapat gagal atau dibatalkan.',
     LOCK_DB_ROLE: 'Melarang role database ini untuk login. Aplikasi yang memakai role tersebut bisa gagal terhubung.',
     TRIGGER_EMERGENCY_BACKUP: 'Membaca database dan menulis berkas backup. Proses dapat memakai CPU, disk, dan jaringan sesuai ukuran database.',
@@ -202,44 +272,76 @@ export function openIncidentDialog(alert, onUpdated) {
             ? 'Ada pola tidak biasa, tetapi buktinya belum cukup untuk menyatakan serangan atau memblokir otomatis.'
             : '';
 
-  const dryRunCheck = el('input', { type: 'checkbox', id: 'rem-dryrun-chk', checked: true });
+  const hasWebsiteRecovery = autoActions.some((act) => act.type === 'RECOVER_WEBSITE');
+  const dryRunCheck = el('input', { type: 'checkbox', id: 'rem-dryrun-chk', checked: !hasWebsiteRecovery });
   const dryRunWrap = el(
     'label',
     { className: 'checkbox-row' },
     dryRunCheck,
     el('span', { text: 'Coba dulu (Dry-Run). Perintah hanya disimulasikan dan tidak mengubah server.' })
   );
-  const resultBox = el('div', { className: 'alert-banner ok', hidden: true });
+  const resultBox = el('div', { className: 'alert-banner ok', hidden: true, role: 'status', 'aria-live': 'polite' });
 
   const actionButtons = autoActions.map((act) =>
     el('button', {
       type: 'button',
       className: act.risk === 'high' ? 'btn-danger' : 'btn-primary',
       text: act.label,
-      onClick: async () => {
+      onClick: async (event) => {
+        const actionButton = event.currentTarget;
         const dryRun = dryRunCheck.checked;
         if (!dryRun && !alert.is_simulation) {
           const warning = remediationWarning(act.type);
           const ok = await confirmAction(`PERUBAHAN LANGSUNG\n\n${warning}\n\nTarget: ${act.target}\n\nLanjutkan hanya jika target dan dampaknya sudah Anda periksa.`);
           if (!ok) return;
         }
+        actionButton.disabled = true;
         try {
           const res = await apiFetch('/api/remediate', {
             method: 'POST',
             body: { alertId: alert.id, actionType: act.type, target: act.target, dryRun },
           });
           resultBox.hidden = false;
-          resultBox.className = `alert-banner ${res.status === 'success' ? 'ok' : 'critical'}`;
+          const succeeded = res.status === 'success';
+          const simulated = Boolean(res.dryRun || alert.is_simulation);
+          const resultTone = !succeeded ? 'critical' : simulated ? 'warn' : 'ok';
+          const resultTitle = !succeeded
+            ? 'Tindakan gagal'
+            : simulated
+              ? 'Simulasi selesai'
+              : 'Tindakan penyelamatan selesai';
+          const resultMessage = !succeeded
+            ? 'Perubahan belum berhasil diterapkan. Insiden tetap perlu ditangani; detail kegagalan ada di bawah.'
+            : simulated
+              ? 'Ini hanya simulasi. Server belum diubah dan insiden belum ditangani.'
+              : 'Aksi berhasil diterapkan pada server dan insiden ditandai Ditangani (Mitigated). Jalankan pemindaian ulang untuk memastikan masalah tidak muncul kembali.';
+          resultBox.className = `alert-banner ${resultTone}`;
+          resultBox.setAttribute('role', succeeded ? 'status' : 'alert');
+          resultBox.setAttribute('aria-live', succeeded ? 'polite' : 'assertive');
           clearAndAppend(
             resultBox,
-            el('strong', { text: `Status: ${res.status.toUpperCase()} ${res.dryRun ? '(DRY-RUN)' : ''}` }),
+            el('strong', { text: resultTitle }),
+            el('p', { text: resultMessage }),
+            succeeded && !simulated
+              ? el('p', { className: 'muted', text: 'Catatan tersimpan di Otomatisasi & Playbook → Riwayat Eksekusi Remediasi.' })
+              : null,
             el('code', { text: res.commandPreview }),
             el('pre', { text: res.outputText })
           );
-          showToast(`Remediasi ${act.label}: ${res.status}`, res.status === 'success' ? 'ok' : 'danger');
           if (onUpdated) onUpdated();
         } catch (err) {
-          showToast(err.message, 'danger');
+          resultBox.hidden = false;
+          resultBox.className = 'alert-banner critical';
+          resultBox.setAttribute('role', 'alert');
+          resultBox.setAttribute('aria-live', 'assertive');
+          clearAndAppend(
+            resultBox,
+            el('strong', { text: 'Tindakan gagal' }),
+            el('p', { text: 'Server tidak mengonfirmasi penyelesaian. Insiden belum ditandai selesai.' }),
+            el('pre', { text: err.message })
+          );
+        } finally {
+          actionButton.disabled = false;
         }
       },
     })
@@ -286,12 +388,16 @@ export function openIncidentDialog(alert, onUpdated) {
       el('h2', { text: 'Tindakan Penyelamatan dari Web' }),
       el('div', { className: 'alert-banner warn' },
         el('strong', { text: 'Periksa dampak sebelum menjalankan' }),
-        el('p', { text: 'Mode coba aktif saat dialog dibuka. Blokir IP NPM berlaku untuk semua website di belakang NPM. Jangan blokir IP pengguna, kantor, VPN, atau pemantau resmi. Aksi langsung meminta verifikasi akun dan dicatat di audit log.' })
+        el('p', { text: hasWebsiteRecovery
+          ? 'Pemulihan akan menguji URL, me-restart container yang terhubung hanya bila masih gagal, lalu menguji akses lagi. Konfirmasi akan diminta dan hasilnya disimpan dalam riwayat remediasi.'
+          : 'Mode coba aktif saat dialog dibuka. Blokir IP NPM berlaku untuk semua website di belakang NPM. Jangan blokir IP pengguna, kantor, VPN, atau pemantau resmi. Aksi langsung meminta konfirmasi dan dicatat di audit log.' })
       ),
       autoActions.length > 0 ? dryRunWrap : null,
       autoActions.length > 0
         ? el('div', { className: 'btn-row' }, actionButtons)
-        : el('p', { className: 'muted', text: 'Insiden ini membutuhkan penyesuaian konfigurasi/kode manual sesuai panduan di atas.' }),
+        : el('p', { className: 'muted', text: alert.source === 'http' && alert.category !== 'ssl_expiry' && (evidence.containerName === null || evidence.containerName === undefined)
+          ? 'Pemulihan otomatis belum bisa memilih layanan dengan aman. Hubungkan nama container aplikasi pada Website & Nginx → Container untuk Pemulihan, lalu jalankan scan ulang.'
+          : 'Insiden ini membutuhkan penyesuaian konfigurasi/kode manual sesuai panduan di atas.' }),
       resultBox,
       el(
         'div',
@@ -302,9 +408,9 @@ export function openIncidentDialog(alert, onUpdated) {
           text: 'Tandai Ditinjau',
           onClick: async () => {
             await apiFetch(`/api/alerts/${alert.id}/status`, { method: 'PATCH', body: { status: 'acknowledged' } });
-            showToast('Alert ditandai sudah ditinjau', 'ok');
             incidentDialog.close();
             if (onUpdated) onUpdated();
+            showToast('Insiden ditandai sudah ditinjau.', 'ok');
           },
         }),
         el('button', {
@@ -313,9 +419,9 @@ export function openIncidentDialog(alert, onUpdated) {
           text: 'Tandai Selesai (Resolved)',
           onClick: async () => {
             await apiFetch(`/api/alerts/${alert.id}/status`, { method: 'PATCH', body: { status: 'resolved' } });
-            showToast('Alert ditandai selesai', 'ok');
             incidentDialog.close();
             if (onUpdated) onUpdated();
+            showToast('Insiden ditandai selesai.', 'ok');
           },
         })
       )
@@ -472,6 +578,7 @@ function enterApp(user) {
   appShell.hidden = false;
   document.getElementById('user-display-name').textContent = user.displayName || user.username;
   document.getElementById('user-role-badge').textContent = user.role.toUpperCase();
+  startWebsiteHealthPolling();
   navigateTo(appState.currentView);
 }
 
@@ -486,6 +593,7 @@ async function bootstrapSession() {
     setCsrfToken(status.csrfToken);
     enterApp(status.user);
   } else {
+    stopWebsiteHealthPolling();
     appShell.hidden = true;
     authShell.hidden = false;
     authError.hidden = true;

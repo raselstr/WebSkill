@@ -109,6 +109,8 @@ export async function probeWebsite(site, db) {
   const headerGrade = httpResult.statusCode ? gradeSecurityHeaders(httpResult.headers, isHttps) : { score: 0, present: [], missing: [], serverBanner: '' };
   const isDown = !httpResult.ok || (httpResult.statusCode >= 500);
   const statusLabel = isDown ? 'down' : httpResult.statusCode >= 400 ? 'degraded' : 'healthy';
+  const dnsFailure = /ENOTFOUND|EAI_AGAIN/i.test(httpResult.error || '');
+  const recoveryEligible = Boolean(site.container_name) && !dnsFailure && !/^(?:aegisweb(?:-local)?|npm|nginx-proxy-manager|postgres|redis|.*-(?:db|database|postgres|redis))$/i.test(site.container_name);
   const now = new Date().toISOString();
 
   if (db) {
@@ -164,14 +166,27 @@ export async function probeWebsite(site, db) {
         },
         impactDescription: 'Website tidak dapat diakses oleh pengguna (downtime / 502 / 500 / timeout).',
         manualSteps: [
-          site.container_name ? `Periksa status & log container: docker logs --tail 100 ${site.container_name}` : 'Periksa service backend website dan log Nginx.',
-          'Verifikasi upstream proxy di Nginx Proxy Manager (hostname container & port benar).',
-          'Pastikan database PostgreSQL/Redis yang dibutuhkan aplikasi berjalan sehat.',
+          dnsFailure
+            ? `Probe gagal menyelesaikan nama domain (${httpResult.error}). Perbaiki record DNS domain; restart aplikasi tidak akan memperbaikinya.`
+            : recoveryEligible
+              ? `Gunakan tindakan “Pulihkan & Cek Ulang” untuk me-restart container ${site.container_name}, lalu uji URL ini kembali.`
+              : site.container_name
+                ? `Container ${site.container_name} termasuk layanan inti/database dan tidak dapat di-restart lewat pemulihan per website.`
+                : 'Website ini belum terhubung ke nama container, jadi restart otomatis belum aman. Hubungkan nama container aplikasi yang benar pada data website terlebih dahulu.',
+          'Untuk HTTP 502/503, periksa hostname dan port upstream di Nginx Proxy Manager serta jaringan Docker.',
+          'Untuk timeout atau koneksi ditolak, periksa status container dan database/Redis yang dibutuhkan aplikasi.',
+          'Untuk kegagalan DNS atau SSL, periksa DNS domain dan sertifikat Nginx Proxy Manager; restart aplikasi tidak akan memperbaikinya.',
         ],
-        autoActions: site.container_name
-          ? [{ type: 'RESTART_CONTAINER', label: `Restart Container ${site.container_name}`, target: site.container_name, risk: 'medium' }]
+        autoActions: recoveryEligible
+          ? [{ type: 'RECOVER_WEBSITE', label: `Pulihkan & Cek Ulang ${site.name}`, target: String(site.id), risk: 'medium' }]
           : [],
       });
+    } else {
+      await db.prepare(`
+        UPDATE alerts
+        SET status = 'resolved', resolved_at = ?, resolved_by = 'health_monitor'
+        WHERE dedupe_key = ? AND status IN ('open', 'acknowledged', 'mitigated')
+      `).run(now, `http:down:${site.id}`);
     }
 
     if (tlsInfo && tlsInfo.daysLeft <= 14) {

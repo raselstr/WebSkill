@@ -13,6 +13,7 @@ import { appendAuditLog } from '../db/auditLog.js';
 import { runLocalCommand, runNodeCommand } from './sshExecutor.js';
 import { controlDockerContainer } from '../collectors/dockerCollector.js';
 import { generateNginxSecuritySnippet } from '../collectors/nginxCollector.js';
+import { probeWebsite } from './httpMonitor.js';
 import {
   terminatePostgresSession,
   setPostgresRoleLogin,
@@ -205,6 +206,67 @@ export async function executeRemediationAction({
         } else {
           outputText = `[${isSimulation ? 'SIMULASI' : 'DRY-RUN'}] Akan me-restart container ${containerName}.`;
         }
+        break;
+      }
+
+      case 'RECOVER_WEBSITE': {
+        const websiteId = Number(target);
+        if (!Number.isInteger(websiteId) || websiteId <= 0) throw new Error('ID website tidak valid');
+        const site = await db.prepare('SELECT * FROM websites WHERE id = ? AND enabled = 1').get(websiteId);
+        if (!site) throw new Error('Website tidak ditemukan atau pemantauannya sedang nonaktif');
+        if (!site.container_name || !validateContainerName(site.container_name)) {
+          throw new Error('Nama container belum terhubung dengan website ini; restart otomatis dibatalkan demi keamanan');
+        }
+        if (/^(?:aegisweb(?:-local)?|npm|nginx-proxy-manager|postgres|redis|.*-(?:db|database|postgres|redis))$/i.test(site.container_name)) {
+          throw new Error(`Container ${site.container_name} termasuk layanan inti atau database dan tidak dapat di-restart lewat pemulihan per website`);
+        }
+        const recoveryNode = site.node_id
+          ? await db.prepare('SELECT * FROM server_nodes WHERE id = ?').get(site.node_id)
+          : node;
+        if (!recoveryNode) throw new Error('Node server website tidak ditemukan');
+
+        commandPreview = `Uji ${site.url}; restart ${site.container_name} bila masih gagal; uji ulang hingga pulih`;
+        if (effectiveDryRun) {
+          outputText = `[${isSimulation ? 'SIMULASI' : 'DRY-RUN'}] Akan memeriksa ${site.url}, lalu me-restart container ${site.container_name} hanya bila website masih tidak dapat diakses.`;
+          break;
+        }
+
+        let probe = await probeWebsite(site, null);
+        if (probe.ok) {
+          probe = await probeWebsite(site, db);
+          if (!probe.ok) {
+            throw new Error(`Website ${site.name} masih gagal saat pengecekan konfirmasi: ${probe.error || `HTTP ${probe.httpCode || 'tidak diketahui'}`}`);
+          }
+          outputText = `Website ${site.name} sudah merespons HTTP ${probe.httpCode || 'tanpa kode HTTP'}; restart container tidak diperlukan.`;
+          break;
+        }
+
+        if (/ENOTFOUND|EAI_AGAIN/i.test(probe.error || '')) {
+          throw new Error(`Pemulihan otomatis dibatalkan karena DNS gagal (${probe.error}). Periksa record DNS domain; restart container tidak memperbaiki DNS.`);
+        }
+
+        const restartResult = await controlDockerContainer(recoveryNode, site.container_name, 'restart');
+        let recoveredProbe = null;
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          await new Promise((resolve) => setTimeout(resolve, 1500));
+          recoveredProbe = await probeWebsite(site, null);
+          if (recoveredProbe.ok) break;
+        }
+
+        if (!recoveredProbe?.ok) {
+          const finalProbe = await probeWebsite(site, db);
+          if (!finalProbe.ok) {
+            throw new Error(`${restartResult.message}, tetapi ${site.url} tetap tidak dapat diakses setelah tiga pengecekan. Periksa log container, upstream NPM, jaringan Docker, dan database aplikasi.`);
+          }
+          outputText = `${restartResult.message}. Website ${site.name} kembali merespons HTTP ${finalProbe.httpCode || 'tanpa kode HTTP'} setelah pengecekan konfirmasi.`;
+          break;
+        }
+
+        const savedProbe = await probeWebsite(site, db);
+        if (!savedProbe.ok) {
+          throw new Error(`Container sudah di-restart, tetapi pengecekan terakhir masih gagal: ${savedProbe.error || `HTTP ${savedProbe.httpCode || 'tidak diketahui'}`}. Periksa upstream NPM dan log aplikasi.`);
+        }
+        outputText = `${restartResult.message}. Website ${site.name} kembali merespons HTTP ${savedProbe.httpCode || 'tanpa kode HTTP'} setelah pemulihan.`;
         break;
       }
 

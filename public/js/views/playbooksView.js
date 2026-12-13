@@ -116,7 +116,7 @@ export async function renderPlaybooksView(root, ctx) {
   const runsTable = createResponsiveTable({
     caption: 'Log eksekusi remediasi manual dan otomatis',
     columns: [
-      { label: 'Aksi', key: 'action_type' },
+      { label: 'Aksi', render: (r) => r.action_type === 'RECOVER_WEBSITE' ? 'Pulihkan website & cek ulang' : r.action_type },
       { label: 'Target', key: 'target' },
       { label: 'Mode', render: (r) => `${r.mode}${r.dry_run ? ' (dry-run)' : ''}` },
       { label: 'Status', render: (r) => statusBadge(r.status) },

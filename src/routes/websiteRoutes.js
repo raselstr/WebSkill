@@ -57,6 +57,65 @@ export async function handleWebsiteRoutes(req, res, url, ctx) {
     return sendJson(res, 201, { website: await db.prepare('SELECT * FROM websites WHERE id = ?').get(site.id), probe });
   }
 
+  const containerLinkMatch = url.pathname.match(/^\/api\/websites\/(\d+)\/container$/);
+  if (req.method === 'PATCH' && containerLinkMatch) {
+    requireRole(ctx, ['admin', 'operator']);
+    const siteId = Number(containerLinkMatch[1]);
+    const site = await db.prepare('SELECT id, name, container_name FROM websites WHERE id = ?').get(siteId);
+    if (!site) throw new ApiError(404, 'Website tidak ditemukan');
+    const body = await readJsonBody(req);
+    const containerName = String(body.containerName || '').trim();
+    if (containerName && !validateContainerName(containerName)) {
+      throw new ApiError(400, 'Nama container tidak valid');
+    }
+    await db.prepare('UPDATE websites SET container_name = ? WHERE id = ?').run(containerName, siteId);
+    await appendAuditLog(db, {
+      actorUserId: ctx.auth.userId,
+      actorUsername: ctx.auth.username,
+      actorRole: ctx.auth.role,
+      ipAddress: ip,
+      action: 'websites.container_link',
+      targetType: 'website',
+      targetId: String(siteId),
+      details: { name: site.name, previousContainer: site.container_name || '', containerName },
+    });
+    const updatedSite = await db.prepare('SELECT * FROM websites WHERE id = ?').get(siteId);
+    const probe = await probeWebsite(updatedSite, db);
+    return sendJson(res, 200, { id: siteId, containerName, probe });
+  }
+
+  const recoverMatch = url.pathname.match(/^\/api\/websites\/(\d+)\/recover$/);
+  if (req.method === 'POST' && recoverMatch) {
+    requireRole(ctx, ['admin', 'operator']);
+    const siteId = Number(recoverMatch[1]);
+    const site = await db.prepare('SELECT * FROM websites WHERE id = ? AND enabled = 1').get(siteId);
+    if (!site) throw new ApiError(404, 'Website tidak ditemukan atau pemantauannya sedang nonaktif');
+    if (!site.container_name || !validateContainerName(site.container_name)) {
+      throw new ApiError(409, 'Nama container belum terhubung dengan website ini. Restart otomatis belum aman.');
+    }
+    if (/^(?:aegisweb(?:-local)?|npm|nginx-proxy-manager|postgres|redis|.*-(?:db|database|postgres|redis))$/i.test(site.container_name)) {
+      throw new ApiError(409, `Container ${site.container_name} termasuk layanan inti/database dan tidak bisa dipulihkan dari aksi per website.`);
+    }
+    const body = await readJsonBody(req);
+    await requireStepUp(ctx, body);
+    const alert = await db.prepare('SELECT id FROM alerts WHERE dedupe_key = ? ORDER BY id DESC LIMIT 1')
+      .get(`http:down:${site.id}`);
+    const result = await executeRemediationAction({
+      db,
+      config,
+      actionType: 'RECOVER_WEBSITE',
+      target: String(site.id),
+      alertId: alert?.id || null,
+      mode: 'manual_trigger',
+      dryRun: false,
+      actorUserId: ctx.auth.userId,
+      actorUsername: ctx.auth.username,
+      actorRole: ctx.auth.role,
+      actorIp: ip,
+    });
+    return sendJson(res, 200, result);
+  }
+
   const probeMatch = url.pathname.match(/^\/api\/websites\/(\d+)\/probe$/);
   if (req.method === 'POST' && probeMatch) {
     requireRole(ctx, ['admin', 'operator']);

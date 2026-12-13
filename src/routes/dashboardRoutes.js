@@ -9,6 +9,23 @@ export async function handleDashboardRoutes(req, res, url, ctx) {
   const { db, monitorLoop, authService } = ctx;
   const ip = authService.getClientIp(req);
 
+  if (req.method === 'GET' && url.pathname === '/api/website-health') {
+    requireAuth(ctx);
+    const websites = await db.prepare(`
+      SELECT id, name, url, enabled, last_status, last_http_code, last_error, last_checked_at
+      FROM websites WHERE enabled = 1 ORDER BY name ASC
+    `).all();
+    const issues = websites.filter((w) => ['down', 'degraded'].includes(w.last_status));
+    return sendJson(res, 200, {
+      monitored: websites.length,
+      healthy: websites.filter((w) => w.last_status === 'healthy').length,
+      down: websites.filter((w) => w.last_status === 'down').length,
+      degraded: websites.filter((w) => w.last_status === 'degraded').length,
+      issues,
+      checkedAt: new Date().toISOString(),
+    });
+  }
+
   if (req.method === 'GET' && url.pathname === '/api/overview') {
     requireAuth(ctx);
     const websites = await db.prepare('SELECT * FROM websites ORDER BY id ASC').all();
@@ -18,6 +35,18 @@ export async function handleDashboardRoutes(req, res, url, ctx) {
     const blockedIpsCount = (await db.prepare('SELECT COUNT(*) AS c FROM blocked_ips WHERE active = 1').get()).c;
     const globalRow = await db.prepare("SELECT value_json FROM app_settings WHERE key = 'auto_remediate_global'").get();
     const globalAuto = parseSafeJson(globalRow?.value_json, { enabled: false });
+    const monitoredWebsites = websites.filter((w) => Boolean(w.enabled));
+    const websiteIssues = monitoredWebsites
+      .filter((w) => ['down', 'degraded'].includes(w.last_status))
+      .map((w) => ({
+        id: w.id,
+        name: w.name,
+        url: w.url,
+        status: w.last_status,
+        httpCode: w.last_http_code,
+        error: w.last_error,
+        containerName: w.container_name || '',
+      }));
 
     const counts = { critical: 0, high: 0, medium: 0, low: 0 };
     let penalty = 0;
@@ -35,10 +64,13 @@ export async function handleDashboardRoutes(req, res, url, ctx) {
       openAlertsCount: openAlerts.length,
       simulationCount: openAlerts.filter((a) => a.is_simulation).length,
       websitesSummary: {
-        total: websites.length,
-        healthy: websites.filter((w) => w.last_status === 'healthy').length,
-        degraded: websites.filter((w) => w.last_status === 'degraded').length,
-        down: websites.filter((w) => w.last_status === 'down').length,
+        total: monitoredWebsites.length,
+        registered: websites.length,
+        monitored: monitoredWebsites.length,
+        healthy: monitoredWebsites.filter((w) => w.last_status === 'healthy').length,
+        degraded: monitoredWebsites.filter((w) => w.last_status === 'degraded').length,
+        down: monitoredWebsites.filter((w) => w.last_status === 'down').length,
+        issues: websiteIssues,
       },
       databasesSummary: {
         total: databases.length,

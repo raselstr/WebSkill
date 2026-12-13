@@ -14,6 +14,25 @@ export async function renderOverviewView(root, ctx) {
   }
 
   const scoreCls = data.postureScore >= 85 ? 'ok' : data.postureScore >= 60 ? 'warn' : 'critical';
+  const websiteIssues = data.websitesSummary.issues || [];
+  const unavailableCount = websiteIssues.filter((w) => w.status === 'down').length;
+  const allMonitoredAffected = data.websitesSummary.monitored > 0 && websiteIssues.length === data.websitesSummary.monitored;
+  const websiteIssueNotice = websiteIssues.length
+    ? el(
+        'section',
+        { className: `alert-banner ${unavailableCount > 0 ? 'critical' : 'warn'}`, role: 'status', 'aria-live': 'polite' },
+        el('strong', {
+          text: allMonitoredAffected
+            ? `Semua ${data.websitesSummary.monitored} website yang dipantau mengalami kendala`
+            : `${websiteIssues.length} website perlu diperiksa (${unavailableCount} tidak dapat diakses)`,
+        }),
+        el('ul', {}, websiteIssues.map((w) => el('li', {
+          text: `${w.name}: ${w.status === 'down' ? 'tidak dapat diakses' : 'merespons dengan kendala'}${w.httpCode ? ` (HTTP ${w.httpCode})` : w.error ? ` (${w.error})` : ''}`,
+        }))),
+        el('p', { text: 'Buka daftar website untuk melihat diagnosis dan tindakan pemulihan yang tersedia.' }),
+        el('button', { type: 'button', className: 'btn-primary btn-sm', text: 'Lihat Website & Solusi', onClick: () => ctx.navigateTo('websites') })
+      )
+    : null;
 
   const kpis = el(
     'section',
@@ -116,7 +135,7 @@ export async function renderOverviewView(root, ctx) {
   const runsTable = createResponsiveTable({
     caption: 'Riwayat eksekusi remediasi terbaru',
     columns: [
-      { label: 'Aksi', key: 'action_type' },
+      { label: 'Aksi', render: (r) => r.action_type === 'RECOVER_WEBSITE' ? 'Pulihkan website & cek ulang' : r.action_type },
       { label: 'Target', key: 'target' },
       { label: 'Status', render: (r) => statusBadge(r.status) },
       { label: 'Mode', render: (r) => `${r.mode}${r.dry_run ? ' (dry-run)' : ''}` },
@@ -177,5 +196,5 @@ export async function renderOverviewView(root, ctx) {
     )
   );
 
-  clearAndAppend(root, kpis, drillCard, alertsCard, assetsSummaryCard, runsCard);
+  clearAndAppend(root, websiteIssueNotice, kpis, drillCard, alertsCard, assetsSummaryCard, runsCard);
 }

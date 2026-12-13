@@ -6,6 +6,32 @@ export async function renderWebsitesView(root, ctx) {
     apiFetch('/api/websites'),
     apiFetch('/api/nginx/overview'),
   ]);
+  const monitoredSites = websites.filter((w) => Boolean(w.enabled));
+  const siteIssues = monitoredSites.filter((w) => ['down', 'degraded'].includes(w.last_status));
+  const unavailableSites = siteIssues.filter((w) => w.last_status === 'down');
+  const uncheckedSites = monitoredSites.filter((w) => !['healthy', 'down', 'degraded'].includes(w.last_status));
+  const availabilityCard = el(
+    'section',
+    { className: `alert-banner ${unavailableSites.length ? 'critical' : siteIssues.length || uncheckedSites.length || !monitoredSites.length ? 'warn' : 'ok'}`, role: unavailableSites.length ? 'alert' : 'status', 'aria-live': unavailableSites.length ? 'assertive' : 'polite' },
+    el('strong', {
+      text: !monitoredSites.length
+        ? 'Belum ada website aktif yang dipantau'
+        : siteIssues.length === monitoredSites.length
+          ? `Semua ${monitoredSites.length} website yang dipantau mengalami kendala`
+          : siteIssues.length
+            ? `${siteIssues.length} dari ${monitoredSites.length} website perlu diperiksa`
+            : uncheckedSites.length
+              ? `${uncheckedSites.length} website menunggu pengecekan pertama`
+              : `Semua ${monitoredSites.length} website yang dipantau merespons`,
+    }),
+    siteIssues.length
+      ? el('ul', {}, siteIssues.map((w) => el('li', {
+          text: `${w.name}: ${w.last_status === 'down' ? 'tidak dapat diakses' : 'merespons dengan kendala'}${w.last_http_code ? ` (HTTP ${w.last_http_code})` : w.last_error ? ` (${w.last_error})` : ''}`,
+        })))
+      : el('p', { text: uncheckedSites.length
+        ? 'Gunakan “Cek Ulang” atau “Scan Sekarang” untuk menjalankan pemeriksaan pertama.'
+        : 'Status diperbarui otomatis oleh pemantau. Jika website baru saja pulih, gunakan “Cek Ulang” untuk memastikan.' })
+  );
 
   const addForm = el(
     'form',
@@ -61,9 +87,38 @@ export async function renderWebsitesView(root, ctx) {
       { label: 'Website', render: (w) => el('div', {}, el('strong', { text: w.name }), el('div', { className: 'muted mono', text: w.url })) },
       { label: 'Status', render: (w) => statusBadge(w.last_status) },
       { label: 'HTTP / Latensi', render: (w) => `${w.last_http_code || '-'} / ${w.last_latency_ms ? `${w.last_latency_ms} ms` : '-'}` },
+      { label: 'Diagnosis / Terakhir Dicek', render: (w) => el('div', {}, el('span', { text: w.last_error || (w.last_status === 'healthy' ? 'Respons normal' : w.last_status === 'degraded' ? `HTTP ${w.last_http_code || '4xx'} perlu diperiksa` : w.last_status === 'pending' ? 'Belum dicek' : '-') }), el('div', { className: 'muted', text: formatTime(w.last_checked_at) })) },
       { label: 'SSL Expired', render: (w) => (w.ssl_expires_at ? formatTime(w.ssl_expires_at) : 'HTTP / N/A') },
       { label: 'Skor Header', render: (w) => `${w.security_headers_score ?? 0}/100` },
-      { label: 'Container', key: 'container_name' },
+      {
+        label: 'Container untuk Pemulihan',
+        render: (w) => el(
+          'form',
+          {
+            className: 'btn-row',
+            onSubmit: async (e) => {
+              e.preventDefault();
+              const fd = new FormData(e.currentTarget);
+              try {
+                const res = await apiFetch(`/api/websites/${w.id}/container`, {
+                  method: 'PATCH',
+                  body: { containerName: fd.get('containerName') },
+                });
+                const linkMessage = res.containerName ? `Container ${res.containerName} terhubung ke ${w.name}` : `Kaitan container ${w.name} dihapus`;
+                const probeMessage = res.probe?.ok
+                  ? `Website merespons HTTP ${res.probe.httpCode || 'tanpa kode HTTP'}.`
+                  : `Website masih bermasalah: ${res.probe?.error || `HTTP ${res.probe?.httpCode || 'tidak diketahui'}`}.`;
+                ctx.showToast(`${linkMessage}. ${probeMessage}`, res.probe?.ok ? 'ok' : 'warn');
+                ctx.navigateTo('websites');
+              } catch (err) {
+                ctx.showToast(err.message, 'danger');
+              }
+            },
+          },
+          el('input', { type: 'text', name: 'containerName', value: w.container_name || '', placeholder: 'nama container', 'aria-label': `Container pemulihan untuk ${w.name}` }),
+          el('button', { type: 'submit', className: 'btn-secondary btn-sm', text: 'Simpan' })
+        ),
+      },
       {
         label: 'Kontrol',
         render: (w) =>
@@ -80,19 +135,40 @@ export async function renderWebsitesView(root, ctx) {
                 ctx.navigateTo('websites');
               },
             }),
-            w.container_name
+            w.container_name && !/^(?:aegisweb(?:-local)?|npm|nginx-proxy-manager|postgres|redis|.*-(?:db|database|postgres|redis))$/i.test(w.container_name)
               ? el('button', {
                   type: 'button',
-                  className: 'btn-secondary btn-sm',
-                  text: 'Restart Container',
-                  onClick: async () => {
-                    const ok = await ctx.confirmAction(`Restart container ${w.container_name}?`);
+                  className: w.last_status === 'down' ? 'btn-primary btn-sm' : 'btn-secondary btn-sm',
+                  text: w.last_status === 'down' ? 'Pulihkan Otomatis' : 'Restart Container',
+                  onClick: async (event) => {
+                    const actionButton = event.currentTarget;
+                    const recovering = w.last_status === 'down';
+                    const ok = await ctx.confirmAction(recovering
+                      ? `Pulihkan website ${w.name}? AegisWeb akan menguji URL, me-restart container ${w.container_name} bila masih gagal, lalu menguji ulang aksesnya.`
+                      : `Restart container ${w.container_name}?`);
                     if (!ok) return;
-                    const res = await apiFetch(`/api/docker/containers/${encodeURIComponent(w.container_name)}/action`, {
-                      method: 'POST',
-                      body: { action: 'restart' },
-                    });
-                    ctx.showToast(res.message, 'ok');
+                    actionButton.disabled = true;
+                    try {
+                      if (recovering) {
+                        const res = await apiFetch(`/api/websites/${w.id}/recover`, { method: 'POST' });
+                        const succeeded = res.status === 'success';
+                        ctx.showToast(
+                          succeeded ? `Pemulihan selesai: ${res.outputText}` : `Website belum pulih: ${res.outputText}`,
+                          succeeded ? 'ok' : 'warn'
+                        );
+                      } else {
+                        const res = await apiFetch(`/api/docker/containers/${encodeURIComponent(w.container_name)}/action`, {
+                          method: 'POST',
+                          body: { action: 'restart' },
+                        });
+                        ctx.showToast(res.message, 'ok');
+                      }
+                      ctx.navigateTo('websites');
+                    } catch (err) {
+                      ctx.showToast(err.message, 'danger');
+                    } finally {
+                      actionButton.disabled = false;
+                    }
                   },
                 })
               : null,
@@ -173,5 +249,5 @@ export async function renderWebsitesView(root, ctx) {
     npmTable
   );
 
-  clearAndAppend(root, addForm, el('section', { className: 'card' }, el('h2', { text: 'Daftar Website Terdaftar' }), sitesTable), nginxCard);
+  clearAndAppend(root, availabilityCard, addForm, el('section', { className: 'card' }, el('h2', { text: 'Daftar Website Terdaftar' }), sitesTable), nginxCard);
 }

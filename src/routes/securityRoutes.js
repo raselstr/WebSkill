@@ -113,7 +113,7 @@ export async function handleSecurityRoutes(req, res, url, ctx) {
 
     // High-risk destructive / firewall actions require step-up verification when not dry-run
     const alert = alertId ? await db.prepare('SELECT is_simulation FROM alerts WHERE id = ?').get(alertId) : null;
-    const highRiskTypes = ['BLOCK_IP_FIREWALL', 'BLOCK_IP_NPM', 'LOCK_DB_ROLE', 'BLOCK_PORT_UFW', 'TERMINATE_DB_SESSION', 'RESTART_CONTAINER'];
+    const highRiskTypes = ['BLOCK_IP_FIREWALL', 'BLOCK_IP_NPM', 'LOCK_DB_ROLE', 'BLOCK_PORT_UFW', 'TERMINATE_DB_SESSION', 'RESTART_CONTAINER', 'RECOVER_WEBSITE'];
     if (!dryRun && !alert?.is_simulation && highRiskTypes.includes(actionType)) {
       await requireStepUp(ctx, body);
     }
@@ -144,7 +144,9 @@ export async function handleSecurityRoutes(req, res, url, ctx) {
       actorRole: ctx.auth.role,
       actorIp: ip,
     });
-    return sendJson(res, result.status === 'failed' ? 400 : 200, result);
+    // A completed remediation is reported in its JSON status so the UI can
+    // show the exact outcome and command output, including recovery failures.
+    return sendJson(res, 200, result);
   }
 
   if (req.method === 'GET' && url.pathname === '/api/blocked-ips') {

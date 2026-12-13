@@ -25,6 +25,7 @@ export async function apiFetch(path, options = {}) {
     method,
     headers,
     credentials: 'same-origin',
+    cache: 'no-store',
     body: options.body && typeof options.body !== 'string' ? JSON.stringify(options.body) : options.body,
   });
 
