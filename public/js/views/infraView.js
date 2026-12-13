@@ -176,7 +176,7 @@ export async function renderInfraView(root, ctx) {
             className: 'btn-danger btn-sm',
             text: 'Blokir IP',
             onClick: async () => {
-              await apiFetch('/api/blocked-ips', { method: 'POST', body: { ipAddress: s.ip } });
+              await apiFetch('/api/blocked-ips', { method: 'POST', body: { ipAddress: s.ip, scope: 'firewall' } });
               ctx.showToast(`IP ${s.ip} diblokir`, 'ok');
             },
           }),

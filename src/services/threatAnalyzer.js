@@ -83,6 +83,43 @@ const WEB_ATTACK_SIGNATURES = [
 
 // Combined Nginx log line parser (supports standard Nginx and NPM proxy logs)
 const NGINX_LOG_RE = /^(\S+)\s+\S+\s+\S+\s+\[([^\]]+)\]\s+"([A-Z]+)\s+(\S+)\s+[^"]*"\s+(\d{3})\s+(\d+)\s+"([^"]*)"\s+"([^"]*)"/;
+const BUSINESS_INPUT_PATH_RE = /(?:^|\/)(?:laporan|lapor|reports?|aduan|pengaduan|submissions?|form)(?:\/|$)/i;
+const STRONG_ATTACK_SIGNATURES = {
+  sqli: /(\bunion\b\s+(\ball\b\s+)?\bselect\b|(?:\bor\b|\band\b)\s+['"]?1['"]?\s*=\s*['"]?1|(?:pg_)?sleep\s*\(|benchmark\s*\(|information_schema|xp_cmdshell|;\s*drop\s+table)/i,
+  path_traversal: /(\/etc\/(passwd|shadow)|\/proc\/self\/environ|php:\/\/(input|filter)|(?:^|\/)\.\.(?:\/|\\))/i,
+  secret_probe: /(\/\.env\b|\/\.git\/|\/\.aws\/|\/docker-compose\.ya?ml|\/database\.sqlite|\/backup\.(sql|gz|zip)|\/phpinfo\.php|\/wp-login\.php|\/actuator\/env|\/config\.json)/i,
+  xss_probe: /(<script\b|javascript:|onerror\s*=|onload\s*=|document\.cookie)/i,
+  cmd_injection: /(\$\(|;\s*(cat|id|whoami|uname|curl|wget|bash|sh)\b|\/shell\.php|c99\.php|eval\s*\(\s*base64_decode)/i,
+};
+
+function requestParts(target) {
+  const raw = String(target || '/');
+  const queryAt = raw.indexOf('?');
+  return {
+    pathname: queryAt < 0 ? raw : raw.slice(0, queryAt),
+    query: queryAt < 0 ? '' : raw.slice(queryAt + 1),
+  };
+}
+
+function isSuccessfulBusinessInput(parsed) {
+  const method = String(parsed.method || '').toUpperCase();
+  const { pathname } = requestParts(parsed.path);
+  return ['POST', 'PUT', 'PATCH'].includes(method) &&
+    parsed.status >= 200 && parsed.status < 300 &&
+    BUSINESS_INPUT_PATH_RE.test(pathname);
+}
+
+function classifyAttack(sigId, count, strongHits, statuses) {
+  if (sigId === 'scanner_ua') return { classification: 'scanner_activity', confidence: 'low' };
+  if (sigId === 'secret_probe' && statuses.includes(200)) {
+    return { classification: 'possible_exposure', confidence: 'high' };
+  }
+  if (statuses.length > 0 && statuses.every((status) => status >= 400)) {
+    return { classification: 'blocked_or_missing_probe', confidence: strongHits > 0 ? 'high' : 'medium' };
+  }
+  if (strongHits > 0 || count >= 3) return { classification: 'exploit_attempt', confidence: 'high' };
+  return { classification: 'suspicious_request', confidence: 'medium' };
+}
 
 export function parseNginxAccessLine(line) {
   const m = NGINX_LOG_RE.exec(line);
@@ -102,16 +139,22 @@ export function parseNginxAccessLine(line) {
   // NPM format often starts with [timestamp] - status ... or includes client IP
   const npmMatch = line.match(/\[([^\]]+)\]\s+(?:-\s+)?(\d{3})\s+(\d{3})?\s*-\s*([A-Z]+)\s+https?\s+(\S+)\s+"([^"]+)"\s+\[Client\s+([^\]]+)\]/i);
   if (npmMatch) {
+    let targetUrl;
+    try {
+      targetUrl = new URL(`http://${npmMatch[5]}`);
+    } catch {
+      targetUrl = null;
+    }
     return {
       ip: npmMatch[7].trim(),
       timestamp: npmMatch[1],
       method: npmMatch[4],
-      path: npmMatch[6],
-      host: npmMatch[5],
+      path: targetUrl ? `${targetUrl.pathname}${targetUrl.search}` : '/',
+      host: targetUrl?.host || npmMatch[5],
       status: Number(npmMatch[2]),
       bytes: 0,
       referer: '-',
-      userAgent: line,
+      userAgent: npmMatch[6],
       raw: line,
     };
   }
@@ -174,17 +217,33 @@ export function analyzeNginxLines(lines, { assetName = 'nginx', isSimulation = f
       ipBuckets.set(ip, stats);
     }
 
+    const { pathname, query } = requestParts(parsed.path);
+    const isBusinessInput = isSuccessfulBusinessInput(parsed);
+    const pathAndAgentText = normalizeInspectionText(`${pathname} ${parsed.userAgent}`);
+    const queryText = normalizeInspectionText(query);
     const inspectText = normalizeInspectionText(`${parsed.path} ${parsed.userAgent}`);
     for (const sig of WEB_ATTACK_SIGNATURES) {
+      // Request bodies are not present in Nginx access logs. A successful form
+      // submission may legitimately mention exploit terms in its query text.
+      // Do not treat that business input as an attack unless the path or agent
+      // itself carries the signature.
+      if (isBusinessInput && ['sqli', 'xss'].includes(sig.id) &&
+          sig.regex.test(queryText) && !sig.regex.test(pathAndAgentText)) {
+        continue;
+      }
       if (sig.regex.test(inspectText)) {
+        const strongPattern = STRONG_ATTACK_SIGNATURES[sig.id];
+        const strongHit = Boolean(strongPattern?.test(inspectText));
         const key = `${sig.id}:${ip}:${assetName}`;
         const existing = attackFindings.get(key);
         if (existing) {
           existing.count += 1;
+          existing.statuses.add(parsed.status);
+          if (strongHit) existing.strongHits += 1;
           if (existing.samples.length < 4) existing.samples.push(sanitizeLogText(`${parsed.method} ${parsed.path} [${parsed.status}]`, 240));
           // Escalate if secret probe got HTTP 200!
           if (sig.id === 'secret_probe' && parsed.status === 200) {
-            existing.severity = 'critical';
+            existing.severity = 'high';
             existing.exposed200 = true;
           }
         } else {
@@ -193,8 +252,10 @@ export function analyzeNginxLines(lines, { assetName = 'nginx', isSimulation = f
             ip,
             assetName,
             count: 1,
+            strongHits: strongHit ? 1 : 0,
+            statuses: new Set([parsed.status]),
             exposed200: sig.id === 'secret_probe' && parsed.status === 200,
-            severity: sig.id === 'secret_probe' && parsed.status === 200 ? 'critical' : sig.severity,
+            severity: sig.id === 'secret_probe' && parsed.status === 200 ? 'high' : sig.severity,
             samples: [sanitizeLogText(`${parsed.method} ${parsed.path} [${parsed.status}]`, 240)],
           });
         }
@@ -207,8 +268,17 @@ export function analyzeNginxLines(lines, { assetName = 'nginx', isSimulation = f
   for (const [key, item] of attackFindings.entries()) {
     const canBlockIp = isValidIp(item.ip) && !isProtectedIp(item.ip);
     const manualSteps = [...item.sig.manualSteps];
+    const classified = classifyAttack(item.sig.id, item.count, item.strongHits, [...item.statuses]);
+    const offerWebBlock = canBlockIp && classified.confidence === 'high' && item.sig.id !== 'scanner_ua';
     if (canBlockIp) {
-      manualSteps.push(`Jalankan di server: sudo ufw insert 1 deny from ${item.ip} comment "AegisWeb ${item.sig.id}"`);
+      manualSteps.push('Gunakan aksi blokir web di bawah hanya jika alamat sumber bukan milik pengguna, kantor, VPN, atau pemantau resmi.');
+    }
+    const autoActions = [];
+    if (offerWebBlock) {
+      autoActions.push({ type: 'BLOCK_IP_NPM', label: `Blokir IP ${item.ip} pada situs`, target: item.ip, risk: 'high' });
+    }
+    if (classified.confidence === 'high' && item.sig.id === 'secret_probe') {
+      autoActions.push({ type: 'APPLY_NGINX_HARDENING', label: 'Tutup akses file sensitif pada semua situs NPM', target: 'npm', risk: 'medium' });
     }
     alerts.push({
       dedupeKey: `${isSimulation ? 'sim:' : ''}nginx:${key}`,
@@ -218,26 +288,24 @@ export function analyzeNginxLines(lines, { assetName = 'nginx', isSimulation = f
       severity: item.severity,
       category: item.sig.category,
       title: item.exposed200
-        ? `KRITIS: File sensitif terbuka (HTTP 200) diakses oleh ${item.ip}`
+        ? `Potensi file sensitif terakses (HTTP 200) dari ${item.ip}`
         : `${item.sig.label} dari ${item.ip} (${item.count}x)`,
       summary: item.exposed200
-        ? `IP ${item.ip} berhasil mengakses file sensitif (.env/.git/backup) dengan status 200 OK pada ${item.assetName}. Potensi kebocoran kredensial segera!`
+        ? `Permintaan ke file sensitif mendapat HTTP 200 pada ${item.assetName}. Ini perlu diverifikasi; respons 200 saja belum membuktikan isi file berhasil dibaca.`
         : `Terdeteksi ${item.count} permintaan mencurigakan pola ${item.sig.id} dari IP ${item.ip} ke ${item.assetName}.`,
       technicalEvidence: {
         attackerIp: item.ip,
         signature: item.sig.id,
         hitCount: item.count,
         exposed200: item.exposed200,
+        classification: classified.classification,
+        confidence: classified.confidence,
+        httpStatuses: [...item.statuses],
         samples: item.samples,
       },
       impactDescription: item.sig.impact,
       manualSteps,
-      autoActions: canBlockIp
-        ? [
-            { type: 'BLOCK_IP_FIREWALL', label: `Blokir IP ${item.ip} (UFW + Nginx)`, target: item.ip, risk: 'medium' },
-            { type: 'APPLY_NGINX_HARDENING', label: 'Terapkan Nginx Security Snippet', target: item.assetName, risk: 'low' },
-          ]
-        : [{ type: 'APPLY_NGINX_HARDENING', label: 'Terapkan Nginx Security Snippet', target: item.assetName, risk: 'low' }],
+      autoActions,
       isSimulation,
     });
   }

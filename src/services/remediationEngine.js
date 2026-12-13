@@ -10,7 +10,7 @@ import {
   sanitizeLogText,
 } from '../security/validators.js';
 import { appendAuditLog } from '../db/auditLog.js';
-import { runNodeCommand } from './sshExecutor.js';
+import { runLocalCommand, runNodeCommand } from './sshExecutor.js';
 import { controlDockerContainer } from '../collectors/dockerCollector.js';
 import { generateNginxSecuritySnippet } from '../collectors/nginxCollector.js';
 import {
@@ -87,6 +87,44 @@ export async function executeRemediationAction({
         break;
       }
 
+      case 'BLOCK_IP_NPM': {
+        const ip = String(target || '').trim();
+        if (!isValidIpOrCidr(ip)) throw new Error('Alamat IP atau CIDR tidak valid');
+        const allowlist = await getIpAllowlist(db);
+        if (isProtectedIp(ip) || allowlist.includes(ip) || (actorIp && ip === actorIp)) {
+          throw new Error(`IP ${ip} adalah alamat terlindungi, ada di allowlist, atau merupakan IP sesi Anda`);
+        }
+        commandPreview = `Tambahkan deny ${ip} ke NPM server_proxy.conf, uji konfigurasi, lalu reload Nginx`;
+        rollbackAction = `UNBLOCK_IP_NPM:${ip}`;
+
+        if (!effectiveDryRun) {
+          const existing = await db.prepare('SELECT id FROM blocked_ips WHERE ip_address = ? AND active = 1 LIMIT 1').get(ip);
+          let insertedId = null;
+          if (!existing) {
+            const ins = await db.prepare(`
+              INSERT INTO blocked_ips (ip_address, reason, source_alert_id, scope, active, created_by, created_at)
+              VALUES (?, ?, ?, 'npm', 1, ?, ?)
+            `).run(ip, alert?.title || 'Diblokir dari AegisWeb', alertId, actorUsername, new Date().toISOString());
+            insertedId = Number(ins.lastInsertRowid);
+          }
+          try {
+            const npmResult = await syncNginxBlocklist(db, node, config);
+            outputText = `${existing ? `IP ${ip} sudah tercatat diblokir. ` : ''}${npmResult}`;
+          } catch (err) {
+            if (insertedId) {
+              await db.prepare('UPDATE blocked_ips SET active = 0 WHERE id = ?').run(insertedId);
+              try { await syncNginxBlocklist(db, node, config); } catch { /* preserve the original failure */ }
+            }
+            throw err;
+          }
+        } else {
+          outputText = isSimulation
+            ? `[SIMULASI] IP ${ip} akan diblokir pada semua website melalui NPM.`
+            : `[DRY-RUN] Akan memblokir IP ${ip} pada semua website melalui NPM; belum ada perubahan.`;
+        }
+        break;
+      }
+
       case 'UNBLOCK_IP': {
         const ip = String(target || '').trim();
         if (!isValidIpOrCidr(ip)) throw new Error('Alamat IP tidak valid');
@@ -99,6 +137,36 @@ export async function executeRemediationAction({
           outputText = `IP ${ip} dibuka dari blocklist. UFW: ${ufwRes.ok ? 'OK' : ufwRes.stderr}. ${nginxSync}`;
         } else {
           outputText = `[DRY-RUN] Akan membuka blokir IP ${ip}`;
+        }
+        break;
+      }
+
+      case 'UNBLOCK_IP_NPM': {
+        const ip = String(target || '').trim();
+        if (!isValidIpOrCidr(ip)) throw new Error('Alamat IP tidak valid');
+        commandPreview = `Hapus deny ${ip} dari blocklist NPM, uji konfigurasi, lalu reload Nginx`;
+        rollbackAction = `BLOCK_IP_NPM:${ip}`;
+        if (!effectiveDryRun) {
+          const activeRows = await db.prepare(`
+            SELECT id FROM blocked_ips WHERE ip_address = ? AND scope = 'npm' AND active = 1
+          `).all(ip);
+          if (!activeRows.length) throw new Error('Blokir NPM aktif tidak ditemukan');
+          await db.prepare(`
+            UPDATE blocked_ips SET active = 0, unblocked_at = ?, unblocked_by = ?
+            WHERE ip_address = ? AND scope = 'npm' AND active = 1
+          `).run(new Date().toISOString(), actorUsername, ip);
+          try {
+            outputText = await syncNginxBlocklist(db, node, config);
+          } catch (err) {
+            for (const row of activeRows) {
+              await db.prepare('UPDATE blocked_ips SET active = 1, unblocked_at = NULL, unblocked_by = NULL WHERE id = ?')
+                .run(row.id);
+            }
+            try { await syncNginxBlocklist(db, node, config); } catch { /* preserve the original failure */ }
+            throw err;
+          }
+        } else {
+          outputText = `[DRY-RUN] Akan membuka blokir NPM untuk IP ${ip}.`;
         }
         break;
       }
@@ -280,43 +348,57 @@ export async function executeRemediationAction({
 }
 
 async function syncNginxBlocklist(db, node, config) {
-  const activeIps = (await db.prepare('SELECT ip_address FROM blocked_ips WHERE active = 1').all()).map((r) => r.ip_address);
+  const activeIps = [...new Set((await db.prepare('SELECT ip_address FROM blocked_ips WHERE active = 1').all())
+    .map((r) => String(r.ip_address || '').trim())
+    .filter((ip) => isValidIpOrCidr(ip)))];
   const snippet = generateNginxSecuritySnippet(activeIps);
 
-  // Store generated snippet in app data dir always so user can copy/mount it cleanly
+  // Keep a copy for review and apply the managed block directly to NPM's
+  // supported server_proxy.conf include. Never overwrite other custom rules.
   const outDir = path.join(path.dirname(config.dbPath), 'nginx-snippets');
   fs.mkdirSync(outDir, { recursive: true });
   const localSnippetPath = path.join(outDir, 'aegis-security.conf');
   fs.writeFileSync(localSnippetPath, snippet, 'utf8');
 
-  // Also try writing into NPM custom conf if writable
-  const npmCustomDir = node?.npm_data_dir ? path.join(node.npm_data_dir, 'nginx', 'custom') : '';
-  if (npmCustomDir && fs.existsSync(npmCustomDir)) {
-    try {
-      const targetConf = path.join(npmCustomDir, 'aegis-security.conf');
-      const tempConf = `${targetConf}.aegis-tmp`;
-      const previous = fs.existsSync(targetConf) ? fs.readFileSync(targetConf, 'utf8') : null;
-      fs.writeFileSync(tempConf, snippet, { encoding: 'utf8', mode: 0o640 });
-      fs.renameSync(tempConf, targetConf);
-      const testRes = await runNodeCommand(node, 'docker', ['exec', 'npm', 'nginx', '-t']);
-      if (testRes.ok) {
-        const reloadRes = await runNodeCommand(node, 'docker', ['exec', 'npm', 'nginx', '-s', 'reload']);
-        if (!reloadRes.ok) {
-          if (previous === null) fs.unlinkSync(targetConf);
-          else fs.writeFileSync(targetConf, previous, 'utf8');
-          await runNodeCommand(node, 'docker', ['exec', 'npm', 'nginx', '-s', 'reload']);
-          return `Reload Nginx gagal; snippet sebelumnya dipulihkan. ${reloadRes.stderr}`;
-        }
-        return `Snippet Nginx tersimpan di ${targetConf} dan NPM berhasil di-reload (${activeIps.length} IP diblokir).`;
-      }
-      if (previous === null) fs.unlinkSync(targetConf);
-      else fs.writeFileSync(targetConf, previous, 'utf8');
-      return `Konfigurasi Nginx gagal validasi; snippet sebelumnya dipulihkan. ${testRes.stderr}`;
-    } catch (err) {
-      return `Snippet tersimpan di ${localSnippetPath}. Gagal menulis ke NPM dir (${err.message}).`;
-    }
+  const npmDataDir = config.npmDataDir || node?.npm_data_dir || '';
+  const npmContainer = config.npmContainerName || 'npm';
+  if (!npmDataDir) throw new Error('NPM_DATA_DIR belum dikonfigurasi');
+  if (!validateContainerName(npmContainer)) throw new Error('NPM_CONTAINER_NAME tidak valid');
+  const customDir = path.join(npmDataDir, 'nginx', 'custom');
+  const targetConf = path.join(customDir, 'server_proxy.conf');
+  const startMarker = '# BEGIN AEGISWEB MANAGED SECURITY';
+  const endMarker = '# END AEGISWEB MANAGED SECURITY';
+  const previous = fs.existsSync(targetConf) ? fs.readFileSync(targetConf, 'utf8') : null;
+  const current = previous || '';
+  const hasStart = current.includes(startMarker);
+  const hasEnd = current.includes(endMarker);
+  if (hasStart !== hasEnd) throw new Error('Penanda konfigurasi AegisWeb di server_proxy.conf tidak lengkap; file tidak diubah');
+  const managed = `${startMarker}\n${snippet.trim()}\n${endMarker}`;
+  const next = hasStart
+    ? current.replace(new RegExp(`${startMarker}[\\s\\S]*?${endMarker}`), managed)
+    : `${current.trimEnd()}${current.trim() ? '\n\n' : ''}${managed}\n`;
+  fs.mkdirSync(customDir, { recursive: true });
+  const tempConf = `${targetConf}.aegis-tmp`;
+  const restorePrevious = () => {
+    if (previous === null) fs.rmSync(targetConf, { force: true });
+    else fs.writeFileSync(targetConf, previous, { encoding: 'utf8', mode: 0o640 });
+    fs.rmSync(tempConf, { force: true });
+  };
+  fs.writeFileSync(tempConf, next, { encoding: 'utf8', mode: 0o640 });
+  fs.renameSync(tempConf, targetConf);
+
+  const testRes = await runLocalCommand('docker', ['exec', npmContainer, 'nginx', '-t']);
+  if (!testRes.ok) {
+    restorePrevious();
+    throw new Error(`NPM menolak konfigurasi baru; konfigurasi lama dipulihkan. ${testRes.stderr}`);
   }
-  return `Snippet keamanan Nginx tersimpan di ${localSnippetPath} (${activeIps.length} IP di blocklist). Mount ke NPM/Nginx untuk aktivasi otomatis.`;
+  const reloadRes = await runLocalCommand('docker', ['exec', npmContainer, 'nginx', '-s', 'reload']);
+  if (!reloadRes.ok) {
+    restorePrevious();
+    await runLocalCommand('docker', ['exec', npmContainer, 'nginx', '-s', 'reload']);
+    throw new Error(`Reload NPM gagal; konfigurasi lama dipulihkan. ${reloadRes.stderr}`);
+  }
+  return `Blocklist aktif pada semua Proxy Host NPM (${activeIps.length} IP). Konfigurasi diuji dan Nginx berhasil di-reload.`;
 }
 
 export async function evaluateAutoPlaybooks(db, config) {

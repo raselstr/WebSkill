@@ -162,6 +162,7 @@ export function openLogsDialog(title, content) {
 function remediationWarning(actionType) {
   const warnings = {
     BLOCK_IP_FIREWALL: 'Memblokir alamat ini pada firewall dan blocklist Nginx. Jika alamat ini milik Anda atau jaringan kantor, Anda dapat kehilangan akses.',
+    BLOCK_IP_NPM: 'Memblokir alamat ini pada semua website yang dilayani Nginx Proxy Manager. Pastikan alamat ini bukan milik pengguna sah, kantor, VPN, atau pemantau resmi.',
     BLOCK_PORT_UFW: 'Menutup port pada firewall. Port yang dipakai SSH dan dashboard dilindungi otomatis, tetapi layanan lain yang memakai port ini akan tidak dapat diakses.',
     RESTART_CONTAINER: 'Menghentikan lalu menyalakan ulang container. Aplikasi di dalamnya akan terputus sementara dan permintaan yang sedang berjalan bisa gagal.',
     TERMINATE_DB_SESSION: 'Memutus koneksi database yang dipilih. Transaksi yang belum selesai dapat gagal atau dibatalkan.',
@@ -174,9 +175,32 @@ function remediationWarning(actionType) {
 }
 
 export function openIncidentDialog(alert, onUpdated) {
-  const evidenceText = JSON.stringify(alert.technicalEvidence || {}, null, 2);
+  const evidence = alert.technicalEvidence || {};
+  const evidenceText = JSON.stringify(evidence, null, 2);
   const manualSteps = Array.isArray(alert.manualSteps) ? alert.manualSteps : [];
   const autoActions = Array.isArray(alert.autoActions) ? alert.autoActions : [];
+  const classificationLabels = {
+    possible_exposure: 'Potensi akses file sensitif',
+    blocked_or_missing_probe: 'Percobaan ditolak / file tidak ditemukan',
+    exploit_attempt: 'Indikasi percobaan eksploitasi',
+    suspicious_request: 'Pola perlu ditinjau',
+    scanner_activity: 'Aktivitas pemindai',
+  };
+  const confidenceLabels = { high: 'Bukti kuat', medium: 'Perlu ditinjau', low: 'Sinyal lemah' };
+  const classification = classificationLabels[evidence.classification] || '';
+  const confidence = confidenceLabels[evidence.confidence] || '';
+  const alertTone = ['critical', 'high'].includes(alert.severity) ? 'critical' : alert.severity === 'medium' ? 'warn' : '';
+  const interpretation = evidence.classification === 'possible_exposure'
+    ? 'HTTP 200 belum membuktikan isi file sensitif berhasil dibaca. Periksa respons dan log aset sebelum menyimpulkan kebocoran.'
+    : evidence.classification === 'blocked_or_missing_probe'
+      ? 'Semua permintaan yang cocok mendapat respons 4xx. Ini menunjukkan percobaan atau file yang tidak ada, bukan bukti akses berhasil.'
+      : evidence.classification === 'exploit_attempt'
+        ? 'Pola permintaan cocok dengan payload eksploitasi. Log akses tidak membuktikan apakah aplikasi rentan atau data berhasil diambil.'
+        : evidence.classification === 'scanner_activity'
+          ? 'User-agent menunjukkan alat pemindai. Pemindaian saja tidak membuktikan pencurian atau kompromi.'
+          : evidence.classification === 'suspicious_request'
+            ? 'Ada pola tidak biasa, tetapi buktinya belum cukup untuk menyatakan serangan atau memblokir otomatis.'
+            : '';
 
   const dryRunCheck = el('input', { type: 'checkbox', id: 'rem-dryrun-chk', checked: true });
   const dryRunWrap = el(
@@ -231,7 +255,14 @@ export function openIncidentDialog(alert, onUpdated) {
       alert.is_simulation ? el('span', { className: 'badge warn', text: 'SIMULASI DRILL' }) : null,
       el('span', { className: 'muted', text: `Aset: ${alert.asset_name} • Terdeteksi ${alert.occurrence_count}x • Terakhir: ${formatTime(alert.last_seen_at)}` })
     ),
-    el('div', { className: 'alert-banner critical' }, el('strong', { text: alert.title }), el('p', { text: alert.summary })),
+    el(
+      'div',
+      { className: `alert-banner ${alertTone}`.trim() },
+      classification ? el('div', { className: 'btn-row' }, el('span', { className: `badge ${evidence.confidence === 'high' ? 'danger' : evidence.confidence === 'medium' ? 'warn' : 'neutral'}`, text: classification }), el('span', { className: 'muted', text: confidence })) : null,
+      el('strong', { text: alert.title }),
+      el('p', { text: alert.summary }),
+      interpretation ? el('p', { className: 'muted', text: interpretation }) : null
+    ),
     alert.impact_description
       ? el('section', {}, el('h2', { text: 'Dampak Keamanan & Operasional' }), el('p', { text: alert.impact_description }))
       : null,
@@ -252,10 +283,10 @@ export function openIncidentDialog(alert, onUpdated) {
     el(
       'section',
       { className: 'card' },
-      el('h2', { text: 'Atasi Otomatis Langsung dari AegisWeb' }),
+      el('h2', { text: 'Tindakan Penyelamatan dari Web' }),
       el('div', { className: 'alert-banner warn' },
         el('strong', { text: 'Periksa dampak sebelum menjalankan' }),
-        el('p', { text: 'Mode coba aktif saat dialog dibuka. Matikan hanya jika Anda yakin. Restart container dapat memutus layanannya sementara; perubahan firewall dapat memutus koneksi. Setiap aksi dicatat di audit log.' })
+        el('p', { text: 'Mode coba aktif saat dialog dibuka. Blokir IP NPM berlaku untuk semua website di belakang NPM. Jangan blokir IP pengguna, kantor, VPN, atau pemantau resmi. Aksi langsung meminta verifikasi akun dan dicatat di audit log.' })
       ),
       autoActions.length > 0 ? dryRunWrap : null,
       autoActions.length > 0

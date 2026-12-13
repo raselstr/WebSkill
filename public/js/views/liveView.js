@@ -56,7 +56,15 @@ export async function renderLiveView(root, ctx) {
           { label: 'Waktu', render: (event) => formatTime(event.accessed_at) },
           { label: 'Website / sumber', render: (event) => event.asset_name || event.source },
           { label: 'IP', render: (event) => el('span', { className: 'mono', text: event.client_ip }) },
-          { label: 'Akun', render: (event) => event.username || 'Pengunjung tanpa akun' },
+          { label: 'Penilaian permintaan', render: (event) => {
+            const reportPath = /(?:^|\/)(?:laporan|lapor|reports?|aduan|pengaduan|submissions?|form)(?:\/|$)/i.test(event.path || '');
+            const formWrite = reportPath && ['POST', 'PUT', 'PATCH'].includes(String(event.method || '').toUpperCase()) && Number(event.http_status) >= 200 && Number(event.http_status) < 300;
+            if (formWrite) return el('span', { className: 'badge ok', text: 'Form laporan berhasil' });
+            if ([401, 403].includes(Number(event.http_status))) return el('span', { className: 'badge warn', text: 'Akses ditolak' });
+            if (Number(event.http_status) >= 400) return el('span', { className: 'badge neutral', text: 'Respons error' });
+            return el('span', { className: 'badge neutral', text: 'Akses web' });
+          } },
+          { label: 'Akun', render: (event) => event.username || (event.source === 'nginx' ? 'Tidak tercatat di access log' : 'Pengunjung tanpa akun') },
           { label: 'Lokasi perkiraan', render: (event) => [event.city, event.region, event.country].filter(Boolean).join(', ') || (event.source === 'nginx' ? 'GeoIP belum tersedia / jaringan privat' : 'Lokasi belum tersedia') },
           { label: 'Halaman', render: (event) => el('span', { className: 'mono', text: event.path }) },
           { label: 'Status', render: (event) => event.http_status || '-' },

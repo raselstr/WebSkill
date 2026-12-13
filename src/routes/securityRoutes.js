@@ -113,7 +113,7 @@ export async function handleSecurityRoutes(req, res, url, ctx) {
 
     // High-risk destructive / firewall actions require step-up verification when not dry-run
     const alert = alertId ? await db.prepare('SELECT is_simulation FROM alerts WHERE id = ?').get(alertId) : null;
-    const highRiskTypes = ['BLOCK_IP_FIREWALL', 'LOCK_DB_ROLE', 'BLOCK_PORT_UFW', 'TERMINATE_DB_SESSION', 'RESTART_CONTAINER'];
+    const highRiskTypes = ['BLOCK_IP_FIREWALL', 'BLOCK_IP_NPM', 'LOCK_DB_ROLE', 'BLOCK_PORT_UFW', 'TERMINATE_DB_SESSION', 'RESTART_CONTAINER'];
     if (!dryRun && !alert?.is_simulation && highRiskTypes.includes(actionType)) {
       await requireStepUp(ctx, body);
     }
@@ -127,7 +127,7 @@ export async function handleSecurityRoutes(req, res, url, ctx) {
       }
     }
 
-    if (!dryRun && actionType === 'BLOCK_IP_FIREWALL' && networkIncludesAddress(target, ip)) {
+    if (!dryRun && ['BLOCK_IP_FIREWALL', 'BLOCK_IP_NPM'].includes(actionType) && networkIncludesAddress(target, ip)) {
       throw new ApiError(400, 'Alamat IP yang sedang Anda gunakan dilindungi agar sesi dan akses ke dashboard tidak terputus');
     }
 
@@ -162,10 +162,11 @@ export async function handleSecurityRoutes(req, res, url, ctx) {
       throw new ApiError(400, 'Alamat IP atau jaringan yang sedang Anda gunakan dilindungi agar dashboard tetap dapat diakses');
     }
     if (!body.dryRun) await requireStepUp(ctx, body);
+    const actionType = body.scope === 'firewall' ? 'BLOCK_IP_FIREWALL' : 'BLOCK_IP_NPM';
     const result = await executeRemediationAction({
       db,
       config,
-      actionType: 'BLOCK_IP_FIREWALL',
+      actionType,
       target: targetIp,
       dryRun: Boolean(body.dryRun),
       actorUserId: ctx.auth.userId,
@@ -184,7 +185,7 @@ export async function handleSecurityRoutes(req, res, url, ctx) {
     const result = await executeRemediationAction({
       db,
       config,
-      actionType: 'UNBLOCK_IP',
+      actionType: row.scope === 'npm' ? 'UNBLOCK_IP_NPM' : 'UNBLOCK_IP',
       target: row.ip_address,
       actorUserId: ctx.auth.userId,
       actorUsername: ctx.auth.username,

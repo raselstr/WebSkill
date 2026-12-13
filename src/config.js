@@ -87,6 +87,7 @@ export function createConfig(overrides = {}) {
     adminBootstrapPassword: overrides.adminBootstrapPassword ?? process.env.AEGIS_ADMIN_PASSWORD ?? '',
     dockerSocketPath: overrides.dockerSocketPath || process.env.DOCKER_SOCKET_PATH || '/var/run/docker.sock',
     npmDataDir: overrides.npmDataDir || process.env.NPM_DATA_DIR || '/srv/docker/infra/npm/data',
+    npmContainerName: overrides.npmContainerName || process.env.NPM_CONTAINER_NAME || 'npm',
     nginxLogDir: overrides.nginxLogDir || process.env.NGINX_LOG_DIR || '/var/log/nginx',
     nginxConfDir: overrides.nginxConfDir || process.env.NGINX_CONF_DIR || '/etc/nginx',
     backupRoot,

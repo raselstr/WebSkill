@@ -70,6 +70,22 @@ export async function renderSecurityView(root, ctx) {
       caption: 'Tabel insiden keamanan, error, dan pencurian data',
       columns: [
         { label: 'Judul Insiden', render: (a) => el('div', {}, el('strong', { text: a.title }), el('div', { className: 'muted', text: a.summary })) },
+        {
+          label: 'Penilaian Bukti',
+          render: (a) => {
+            const classification = a.technicalEvidence?.classification;
+            const labels = {
+              possible_exposure: ['danger', 'Potensi akses sensitif'],
+              blocked_or_missing_probe: ['warn', 'Percobaan 4xx'],
+              exploit_attempt: ['danger', 'Percobaan eksploitasi'],
+              suspicious_request: ['warn', 'Perlu ditinjau'],
+              scanner_activity: ['neutral', 'Pemindaian'],
+            };
+            const [tone, label] = labels[classification] || ['neutral', 'Perlu pemeriksaan'];
+            const confidence = a.technicalEvidence?.confidence;
+            return el('div', {}, el('span', { className: `badge ${tone}`, text: label }), confidence ? el('div', { className: 'muted', text: `Keyakinan ${confidence}` }) : null);
+          },
+        },
         { label: 'Keparahan', render: (a) => severityBadge(a.severity) },
         { label: 'Kategori', key: 'category' },
         { label: 'Aset', key: 'asset_name' },
@@ -99,7 +115,7 @@ export async function renderSecurityView(root, ctx) {
           try {
             const res = await apiFetch('/api/blocked-ips', {
               method: 'POST',
-              body: { ipAddress: fd.get('ipAddress') },
+              body: { ipAddress: fd.get('ipAddress'), scope: 'npm' },
             });
             ctx.showToast(res.outputText, 'ok');
             loadContent();
@@ -108,8 +124,8 @@ export async function renderSecurityView(root, ctx) {
           }
         },
       },
-      el('div', { className: 'field' }, el('label', { for: 'blk-ip', text: 'Blokir IP / CIDR Manual' }), el('input', { id: 'blk-ip', name: 'ipAddress', type: 'text', required: true })),
-      el('button', { type: 'submit', className: 'btn-danger', text: 'Blokir IP Sekarang' })
+      el('div', { className: 'field' }, el('label', { for: 'blk-ip', text: 'Blokir IP / CIDR dari semua situs NPM' }), el('input', { id: 'blk-ip', name: 'ipAddress', type: 'text', required: true })),
+      el('button', { type: 'submit', className: 'btn-danger', text: 'Blokir dari website' })
     );
 
     const blockTable = createResponsiveTable({
@@ -145,7 +161,11 @@ export async function renderSecurityView(root, ctx) {
     clearAndAppend(
       listWrap,
       filterForm,
-      el('section', { className: 'card' }, el('h2', { text: `Daftar Insiden & Kerentanan (${alerts.length})` }), alertsTable),
+      el('section', { className: 'card' },
+        el('h2', { text: `Daftar Insiden & Kerentanan (${alerts.length})` }),
+        el('p', { className: 'muted', text: 'Pengiriman form laporan yang berhasil tidak dianggap serangan hanya karena isi query mirip payload. Log Nginx tidak menyimpan isi form atau identitas akun pada website lain, jadi penilaian ini menunjukkan pola permintaan, bukan memastikan niat orang.' }),
+        alertsTable
+      ),
       el('section', { className: 'card' }, el('h2', { text: 'Firewall & Nginx IP Blocklist' }), blockForm, blockTable)
     );
   }
