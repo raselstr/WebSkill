@@ -18,6 +18,7 @@ import {
   restorePostgresBackup,
 } from '../collectors/postgresCollector.js';
 import { inspectRedisTarget } from '../collectors/redisCollector.js';
+import { discoverDockerPostgresTargets } from '../collectors/dockerCollector.js';
 import { appendAuditLog } from '../db/auditLog.js';
 import { ApiError, sendJson, readJsonBody, requireAuth, requireRole, requireStepUp } from './httpHelpers.js';
 
@@ -33,6 +34,21 @@ export async function handleDatabaseRoutes(req, res, url, ctx) {
       FROM db_targets ORDER BY id ASC
     `).all();
     return sendJson(res, 200, { targets });
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/databases/discover') {
+    requireRole(ctx, ['admin', 'operator']);
+    const node = await db.prepare('SELECT * FROM server_nodes WHERE is_default = 1 LIMIT 1').get();
+    const result = await discoverDockerPostgresTargets(db, config, node);
+    if (result.added) {
+      await appendAuditLog(db, {
+        actorUserId: ctx.auth.userId, actorUsername: ctx.auth.username,
+        actorRole: ctx.auth.role, ipAddress: ip,
+        action: 'databases.auto_discovery', targetType: 'database', targetId: 'docker',
+        details: { added: result.added },
+      });
+    }
+    return sendJson(res, 200, result);
   }
 
   if (req.method === 'POST' && url.pathname === '/api/databases') {
@@ -210,7 +226,7 @@ export async function handleDatabaseRoutes(req, res, url, ctx) {
     requireAuth(ctx);
     await discoverBackupArtifacts(db, config);
     const backups = await db.prepare('SELECT * FROM backups_registry ORDER BY id DESC LIMIT 100').all();
-    return sendJson(res, 200, { backups });
+    return sendJson(res, 200, { backups, storageLocation: config.backupRoot });
   }
 
   const storageMatch = url.pathname.match(/^\/api\/backups\/(\d+)\/storage$/);

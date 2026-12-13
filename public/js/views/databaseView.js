@@ -2,7 +2,7 @@ import { apiFetch } from '../api.js';
 import { el, clearAndAppend, createResponsiveTable, statusBadge, formatBytes, formatTime } from '../dom.js';
 
 export async function renderDatabaseView(root, ctx) {
-  const [{ targets }, { backups }] = await Promise.all([
+  const [{ targets }, { backups, storageLocation }] = await Promise.all([
     apiFetch('/api/databases'),
     apiFetch('/api/backups'),
   ]);
@@ -51,6 +51,14 @@ export async function renderDatabaseView(root, ctx) {
       },
     },
     el('h2', { text: 'Daftarkan Target Database (PostgreSQL / Redis)' }),
+    el('p', { className: 'muted', text: 'Container PostgreSQL yang bisa dijangkau akan ditambahkan otomatis saat scan. Gunakan tombol ini untuk mencari sekarang, atau isi formulir untuk database lain.' }),
+    el('div', { className: 'btn-row' }, el('button', { type: 'button', className: 'btn-secondary', text: 'Temukan Database Docker Sekarang', onClick: async () => {
+      try {
+        const result = await apiFetch('/api/databases/discover', { method: 'POST' });
+        ctx.showToast(result.added ? `${result.added} target PostgreSQL ditemukan.` : (result.reason || 'Tidak ada target PostgreSQL baru.'), result.added ? 'ok' : 'info');
+        ctx.navigateTo('database');
+      } catch (err) { ctx.showToast(err.message, 'danger'); }
+    } })),
     el(
       'div',
       { className: 'form-grid' },
@@ -379,8 +387,8 @@ export async function renderDatabaseView(root, ctx) {
   clearAndAppend(
     root,
     addDbForm,
-    el('section', { className: 'card' }, el('h2', { text: 'Target Database Terdaftar' }), targetsTable),
+    el('section', { className: 'card' }, el('h2', { text: 'Target Database Terdaftar' }), targets.length ? targetsTable : el('p', { className: 'muted', text: 'Belum ada target. Pilih “Temukan Database Docker Sekarang” atau daftarkan host dan kredensial database secara manual.' })),
     inspectRoot,
-    el('section', { className: 'card' }, el('h2', { text: 'Backup Database di Server' }), el('p', { className: 'muted', text: 'AegisWeb mendeteksi file backup PostgreSQL di folder BACKUP_ROOT dan dapat membuat backup dari target database. Restore menimpa database tujuan; aplikasi membuat backup keselamatan otomatis lebih dulu dan meminta konfirmasi password/2FA. Folder salinan harus berada di dalam BACKUP_ROOT; untuk disk/NAS lain, mount lokasi tersebut ke dalam BACKUP_ROOT.' }), backupsTable)
+    el('section', { className: 'card' }, el('h2', { text: `Backup Database di Server (${backups.length})` }), el('p', { className: 'muted', text: `Lokasi yang dipindai: ${storageLocation}. AegisWeb mendeteksi file backup PostgreSQL dan dapat membuat backup dari target. Restore menimpa objek database tujuan; backup keselamatan dibuat lebih dulu. Salin/pindah ke disk lain harus memakai mount yang tersedia di bawah lokasi ini.` }), backups.length ? backupsTable : el('p', { className: 'muted', text: 'Belum ada file backup yang terdeteksi. Atur BACKUP_ROOT atau jalankan “Backup Sekarang” pada database PostgreSQL.' }))
   );
 }

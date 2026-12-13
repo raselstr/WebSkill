@@ -285,7 +285,7 @@ export async function inspectPostgresTarget(target, config, db, { exposedPublicl
 
     let prevSnapshot = null;
     if (db) {
-      prevSnapshot = db
+      prevSnapshot = await db
         .prepare('SELECT * FROM db_telemetry_snapshots WHERE db_target_id = ? ORDER BY id DESC LIMIT 1')
         .get(target.id);
 
@@ -506,9 +506,14 @@ export async function discoverBackupArtifacts(db, config) {
       const fullPath = path.resolve(candidate);
       if (!fullPath.startsWith(`${root}${path.sep}`)) continue;
       const stat = fs.statSync(fullPath);
-      const existing = await db.prepare('SELECT id FROM backups_registry WHERE file_path = ?').get(fullPath);
-      if (existing) continue;
-      const displayName = entry.name.replace(/\.(?:backup\.gz|dump|backup|sql\.gz|sql)$/i, '');
+      const existing = await db.prepare('SELECT id, db_name, created_by FROM backups_registry WHERE file_path = ?').get(fullPath);
+      const displayName = entry.name.replace(/\.(?:backup\.gz|dump|backup|sql\.gz|sql)$/i, '').replace(/_latest$/i, '');
+      if (existing) {
+        if (existing.created_by === 'discovery' && existing.db_name !== displayName) {
+          await db.prepare('UPDATE backups_registry SET db_name = ?, size_bytes = ? WHERE id = ?').run(displayName.slice(0, 63) || 'unknown', stat.size, existing.id);
+        }
+        continue;
+      }
       const result = await db.prepare(`
         INSERT INTO backups_registry (db_target_id, db_name, file_path, size_bytes, sha256_hash, status, verified_at, created_by, created_at)
         VALUES (NULL, ?, ?, ?, '', 'discovered', NULL, 'discovery', ?)

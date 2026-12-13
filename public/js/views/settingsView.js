@@ -97,9 +97,15 @@ export async function renderSettingsView(root, ctx) {
               );
               clearAndAppend(
                 totpSetupArea,
-                el('strong', { text: 'Secret Base32 Anda (masukkan ke Google Authenticator / Bitwarden / Authy):' }),
+                el('strong', { text: 'Di Google Authenticator, tekan + lalu pilih “Pindai kode QR”:' }),
+                el('img', { className: 'totp-qr', src: res.qrCodeDataUrl, alt: 'QR code setup 2FA AegisWeb' }),
+                el('span', { className: 'muted', text: 'Jika halaman ini dibuka di ponsel yang sama, kamera tidak dapat memindai layarnya. Pilih “Masukkan kunci penyiapan” di Google Authenticator, beri nama akun, tempel secret Base32, lalu pilih “Berbasis waktu”.' }),
                 el('code', { text: res.secret }),
-                el('span', { className: 'muted mono', text: res.otpauthUri }),
+                el('button', { type: 'button', className: 'btn-secondary btn-sm', text: 'Salin secret untuk input manual', onClick: async () => {
+                  try { await navigator.clipboard.writeText(res.secret); ctx.showToast('Secret disalin. Tempel hanya di aplikasi authenticator Anda.', 'ok'); }
+                  catch { ctx.showToast('Clipboard tidak tersedia; pilih secret lalu salin manual.', 'warn'); }
+                } }),
+                el('p', { className: 'hint', text: 'QR berisi secret autentikator akun Anda. Jangan bagikan atau kirimkan gambar ini kepada orang lain.' }),
                 verifyForm
               );
             },

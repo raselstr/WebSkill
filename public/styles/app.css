@@ -487,6 +487,17 @@ input:user-invalid, select:user-invalid, textarea:user-invalid {
 }
 .password-row input { flex: 1; min-inline-size: 0; }
 
+.totp-qr {
+  display: block;
+  width: min(360px, 100%);
+  height: auto;
+  padding: 0.75rem;
+  margin: 0.75rem 0;
+  background: #fff;
+  border-radius: 0.75rem;
+  image-rendering: pixelated;
+}
+
 .form-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));

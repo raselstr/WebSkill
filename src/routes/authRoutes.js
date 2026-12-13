@@ -7,6 +7,7 @@ import {
   verifyTotp,
   buildOtpAuthUri,
 } from '../security/crypto.js';
+import QRCode from 'qrcode';
 import { validateUsername, validatePasswordStrength } from '../security/validators.js';
 import { appendAuditLog } from '../db/auditLog.js';
 import { ApiError, sendJson, readJsonBody, requireAuth, requireRole } from './httpHelpers.js';
@@ -90,7 +91,7 @@ export async function handleAuthRoutes(req, res, url, ctx) {
     const password = String(body.password || '');
     const totpCode = String(body.totpCode || '').trim();
 
-    const user = await db.prepare('SELECT * FROM users WHERE username = ?').get(username);
+    const user = await db.prepare('SELECT * FROM users WHERE LOWER(username) = LOWER(?)').get(username);
     if (!user) {
       authService.recordFailedIpAttempt(ip);
       await authService.logLoginAttempt(username, ip, false, 'unknown_user');
@@ -173,11 +174,18 @@ export async function handleAuthRoutes(req, res, url, ctx) {
   // TOTP 2FA setup & enable
   if (req.method === 'POST' && url.pathname === '/api/auth/totp/setup') {
     requireAuth(ctx);
-    const secret = generateTotpSecret();
-    const enc = encryptSecret(secret, config.masterKey);
-    await db.prepare('UPDATE users SET totp_secret_enc = ?, totp_enabled = 0 WHERE id = ?').run(enc, ctx.auth.userId);
+    const user = await db.prepare('SELECT totp_secret_enc, totp_enabled FROM users WHERE id = ?').get(ctx.auth.userId);
+    if (user?.totp_enabled) throw new ApiError(409, '2FA sudah aktif untuk akun ini');
+    const secret = user?.totp_secret_enc
+      ? decryptSecret(user.totp_secret_enc, config.masterKey)
+      : generateTotpSecret();
+    if (!user?.totp_secret_enc) {
+      const enc = encryptSecret(secret, config.masterKey);
+      await db.prepare('UPDATE users SET totp_secret_enc = ? WHERE id = ?').run(enc, ctx.auth.userId);
+    }
     const otpauthUri = buildOtpAuthUri({ accountName: ctx.auth.username, issuer: 'AegisWeb', secret });
-    return sendJson(res, 200, { secret, otpauthUri });
+    const qrCodeDataUrl = await QRCode.toDataURL(otpauthUri, { errorCorrectionLevel: 'Q', margin: 4, width: 360 });
+    return sendJson(res, 200, { secret, otpauthUri, qrCodeDataUrl });
   }
 
   if (req.method === 'POST' && url.pathname === '/api/auth/totp/enable') {
@@ -244,7 +252,7 @@ export async function handleAuthRoutes(req, res, url, ctx) {
     const pwCheck = validatePasswordStrength(password);
     if (!pwCheck.ok) throw new ApiError(400, pwCheck.reason);
 
-    const existing = await db.prepare('SELECT id FROM users WHERE username = ?').get(username);
+    const existing = await db.prepare('SELECT id FROM users WHERE LOWER(username) = LOWER(?)').get(username);
     if (existing) throw new ApiError(409, 'Username sudah digunakan');
 
     const ins = await db.prepare(`

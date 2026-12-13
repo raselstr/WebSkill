@@ -3,6 +3,7 @@ import http from 'node:http';
 import { maskEnvEntries, validateContainerName, sanitizeLogText } from '../security/validators.js';
 import { runNodeCommand } from '../services/sshExecutor.js';
 import { upsertAlert } from '../services/threatAnalyzer.js';
+import { encryptSecret } from '../security/crypto.js';
 
 function dockerSocketRequest(socketPath, method, apiPath, timeoutMs = 6000) {
   return new Promise((resolve, reject) => {
@@ -276,6 +277,77 @@ export async function collectDockerInventory(node, db) {
     }
   }
   return { connected: true, containers, networks: [] };
+}
+
+/** Register reachable PostgreSQL containers as monitoring targets without exposing their env values. */
+export async function discoverDockerPostgresTargets(db, config, node) {
+  if (node?.mode === 'ssh') return { added: 0, reason: 'Auto-discovery PostgreSQL Docker berjalan pada node lokal.' };
+  const socketPath = node?.docker_socket_path || config.dockerSocketPath || '/var/run/docker.sock';
+  if (!fs.existsSync(socketPath)) return { added: 0, reason: 'Docker socket tidak tersedia.' };
+  try {
+    const containers = await dockerSocketRequest(socketPath, 'GET', '/containers/json?all=0');
+    const inDocker = fs.existsSync('/.dockerenv');
+    let appNetworks = new Set();
+    if (inDocker) {
+      try {
+        const appInspect = await dockerSocketRequest(socketPath, 'GET', '/containers/aegisweb/json');
+        appNetworks = new Set(Object.keys(appInspect.NetworkSettings?.Networks || {}));
+      } catch {
+        appNetworks = new Set();
+      }
+    }
+    const defaultNode = await db.prepare('SELECT id FROM server_nodes WHERE is_default = 1 LIMIT 1').get();
+    let added = 0;
+    for (const item of containers) {
+      const inspect = await dockerSocketRequest(socketPath, 'GET', `/containers/${item.Id}/json`);
+      const image = String(inspect.Config?.Image || '');
+      const containerName = String(inspect.Name || '').replace(/^\//, '');
+      if (!/(^|\/)postgres(?::|$)/i.test(image) || !validateContainerName(containerName)) continue;
+      const env = Object.fromEntries((inspect.Config?.Env || []).map((entry) => {
+        const splitAt = entry.indexOf('=');
+        return splitAt < 0 ? [entry, ''] : [entry.slice(0, splitAt), entry.slice(splitAt + 1)];
+      }));
+      const username = env.POSTGRES_USER || config.pgDefaultUser;
+      const password = env.POSTGRES_PASSWORD || config.pgDefaultPassword || '';
+      const dbName = env.POSTGRES_DB || 'postgres';
+      if (!username || !password) continue;
+
+      let host;
+      let port = 5432;
+      if (inDocker) {
+        const networks = Object.keys(inspect.NetworkSettings?.Networks || {});
+        const commonNetwork = networks.find((network) => appNetworks.has(network));
+        if (!commonNetwork) continue;
+        host = inspect.Config?.Labels?.['com.docker.compose.service'] || containerName;
+      } else {
+        const bindings = inspect.NetworkSettings?.Ports?.['5432/tcp'] || [];
+        const binding = bindings.find((entry) => entry?.HostPort);
+        if (!binding) continue;
+        host = !binding.HostIp || binding.HostIp === '0.0.0.0' || binding.HostIp === '::' ? '127.0.0.1' : binding.HostIp;
+        port = Number(binding.HostPort);
+      }
+
+      const name = `docker:${containerName}`.slice(0, 64);
+      const existing = await db.prepare('SELECT id FROM db_targets WHERE name = ?').get(name);
+      if (existing) {
+        await db.prepare('UPDATE db_targets SET via_docker_exec = 1 WHERE id = ?').run(existing.id);
+        continue;
+      }
+      await db.prepare(`
+        INSERT INTO db_targets (
+          node_id, name, engine, host, port, db_name, username, password_enc,
+          container_name, ssl_mode, via_docker_exec, created_at
+        ) VALUES (?, ?, 'postgres', ?, ?, ?, ?, ?, ?, 'prefer', 1, ?)
+      `).run(
+        defaultNode?.id || null, name, host, port, dbName, username,
+        encryptSecret(password, config.masterKey), containerName, new Date().toISOString()
+      );
+      added += 1;
+    }
+    return { added, reason: '' };
+  } catch (err) {
+    return { added: 0, reason: err.message };
+  }
 }
 
 function formatContainerInspect(inspect, stats) {

@@ -63,6 +63,13 @@ function loadOrCreateMasterKey(dbPath) {
 export function createConfig(overrides = {}) {
   const dbPath = resolvePath(overrides.dbPath || process.env.AEGIS_DB_PATH, './data/aegisweb.sqlite');
   const masterKey = overrides.masterKey || loadOrCreateMasterKey(dbPath);
+  const configuredBackupRoot = resolvePath(overrides.backupRoot || process.env.BACKUP_ROOT, './data/backups');
+  const hostBackupsRoot = path.resolve(ROOT_DIR, '../../../backups');
+  const backupRoot = !overrides.backupRoot && configuredBackupRoot === '/srv/backups' &&
+    (process.env.NODE_ENV === 'development' || !fs.existsSync('/.dockerenv')) &&
+    !fs.existsSync(configuredBackupRoot) && fs.existsSync(hostBackupsRoot)
+    ? hostBackupsRoot
+    : configuredBackupRoot;
 
   return {
     port: Number(overrides.port ?? process.env.PORT ?? 8443),
@@ -82,7 +89,7 @@ export function createConfig(overrides = {}) {
     npmDataDir: overrides.npmDataDir || process.env.NPM_DATA_DIR || '/srv/docker/infra/npm/data',
     nginxLogDir: overrides.nginxLogDir || process.env.NGINX_LOG_DIR || '/var/log/nginx',
     nginxConfDir: overrides.nginxConfDir || process.env.NGINX_CONF_DIR || '/etc/nginx',
-    backupRoot: resolvePath(overrides.backupRoot || process.env.BACKUP_ROOT, './data/backups'),
+    backupRoot,
     appsScanRoot: overrides.appsScanRoot || process.env.APPS_SCAN_ROOT || '/srv/docker/apps',
     pgDefaultHost: process.env.PG_DEFAULT_HOST || 'postgres',
     pgDefaultPort: Number(process.env.PG_DEFAULT_PORT || 5432),

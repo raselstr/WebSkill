@@ -1,5 +1,5 @@
 import { probeWebsite } from './httpMonitor.js';
-import { collectDockerInventory } from '../collectors/dockerCollector.js';
+import { collectDockerInventory, discoverDockerPostgresTargets } from '../collectors/dockerCollector.js';
 import { collectNpmAndNginxState } from '../collectors/nginxCollector.js';
 import { inspectPostgresTarget } from '../collectors/postgresCollector.js';
 import { inspectRedisTarget } from '../collectors/redisCollector.js';
@@ -68,6 +68,7 @@ export class MonitorLoop {
         scanApplications(defaultNode?.apps_root || this.config.appsScanRoot, this.db),
       ]);
       const discoveredWebsites = await importProxyWebsites(this.db, defaultNode, nginxState.proxyHosts || []);
+      const discoveredDatabaseTargets = await discoverDockerPostgresTargets(this.db, this.config, defaultNode);
 
       // Determine publicly bound ports from Docker/Host for DB exposure checks
       const publicPorts = new Set();
@@ -88,23 +89,26 @@ export class MonitorLoop {
           dbResults.push(await inspectRedisTarget(t, this.config, this.db, { exposedPublicly }));
         }
       }
+      const connectedDatabaseCount = dbResults.filter((result) => result.connected || ['connected', 'healthy'].includes(result.status)).length;
+      const allDatabasesHealthy = dbResults.length === connectedDatabaseCount;
 
       const playbookExecutions = await evaluateAutoPlaybooks(this.db, this.config);
 
       this.lastSummary = {
         startedAt,
         finishedAt: new Date().toISOString(),
-        status: httpResults.some((result) => !result.ok) || !dockerState.connected || dbResults.some((result) => !['connected', 'healthy'].includes(result.status))
+        status: httpResults.some((result) => !result.ok) || !dockerState.connected || !allDatabasesHealthy
           ? 'degraded'
           : 'healthy',
         websitesProbed: httpResults.length,
         websitesDiscovered: discoveredWebsites,
+        databaseTargetsDiscovered: discoveredDatabaseTargets.added,
         dockerConnected: dockerState.connected,
         containersCount: dockerState.containers?.length || 0,
         npmProxyHostsCount: nginxState.proxyHosts?.length || 0,
         appsScannedCount: appState.apps?.length || 0,
         databasesChecked: dbResults.length,
-        databasesConnected: dbResults.filter((result) => ['connected', 'healthy'].includes(result.status)).length,
+        databasesConnected: connectedDatabaseCount,
         hostHostname: hostState.hostname,
         playbookExecutions,
       };
