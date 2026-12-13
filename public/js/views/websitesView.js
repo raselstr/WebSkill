@@ -212,6 +212,16 @@ export async function renderWebsitesView(root, ctx) {
       el(
         'div',
         { className: 'btn-row' },
+        ctx.appState?.user?.role === 'admin'
+          ? el('a', {
+              href: 'https://npm.bkadasahan.dedyn.io/',
+              target: '_blank',
+              rel: 'noopener noreferrer',
+              className: 'btn-primary',
+              text: 'Buka Dashboard NPM',
+              'aria-label': 'Buka dashboard Nginx Proxy Manager di tab baru',
+            })
+          : null,
         el('button', {
           type: 'button',
           className: 'btn-secondary',
@@ -245,6 +255,7 @@ export async function renderWebsitesView(root, ctx) {
         })
       )
     ),
+    el('p', { className: 'muted', text: 'Dashboard NPM memakai HTTPS dan login NPM. Port admin 81 tetap hanya dapat diakses dari server.' }),
     el('p', { className: 'muted', text: `Sumber log terdeteksi: ${(nginxData.logSources || []).length} file • Peringatan log terbaru: ${nginxData.detectedAlertCount}` }),
     npmTable
   );

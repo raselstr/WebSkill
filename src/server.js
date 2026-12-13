@@ -15,6 +15,7 @@ import { handleSecurityRoutes } from './routes/securityRoutes.js';
 import { handleDatabaseRoutes } from './routes/databaseRoutes.js';
 import { handleInfraRoutes } from './routes/infraRoutes.js';
 import { handlePlaybookRoutes } from './routes/playbookRoutes.js';
+import { handleNpmConsoleRoutes } from './routes/npmConsoleRoutes.js';
 import { initializeGeoIp } from './services/geoIp.js';
 import { recordPageAccess } from './services/accessTracker.js';
 
@@ -93,6 +94,13 @@ export function createAppServer(overrides = {}) {
         return sendJson(res, 200, { status: 'ok', service: 'aegisweb' });
       }
 
+      if (url.pathname === '/npm-console' || url.pathname.startsWith('/npm-console/')) {
+        applySecurityHeaders(res, null);
+        const ctx = { db, config, authService, auth: null, decryptSecret };
+        const handled = await handleNpmConsoleRoutes(req, res, url, ctx);
+        if (handled !== false) return;
+      }
+
       if (url.pathname.startsWith('/api/')) {
         applySecurityHeaders(res, null);
         const auth = await authService.authenticateRequest(req);
@@ -153,6 +161,10 @@ export function createAppServer(overrides = {}) {
       res.writeHead(200, { 'Content-Type': mime, 'Cache-Control': 'no-cache' });
       fs.createReadStream(resolved).pipe(res);
     } catch (err) {
+      if (res.headersSent || res.writableEnded) {
+        if (!res.writableEnded) res.destroy(err);
+        return;
+      }
       if (err instanceof ApiError) {
         return sendJson(res, err.status, { error: err.message, ...(err.details || {}) });
       }
