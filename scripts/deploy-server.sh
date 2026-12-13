@@ -40,7 +40,7 @@ docker compose stop aegisweb
 docker compose up -d aegisweb-db
 docker compose build aegisweb
 docker compose run --rm --no-deps aegisweb node scripts/migrate-sqlite-to-postgres.js
-docker compose up -d aegisweb
+docker compose up -d --force-recreate aegisweb
 
 echo "Menunggu health check AegisWeb..."
 for attempt in $(seq 1 30); do

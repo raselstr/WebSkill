@@ -412,7 +412,7 @@ export async function initDatabase(config, { seedDefaults = true } = {}) {
   const now = new Date().toISOString();
 
   // Seed default Local Server node if none exist
-  const nodeCount = (await db.prepare('SELECT COUNT(*) AS c FROM server_nodes').get()).c;
+  const nodeCount = Number((await db.prepare('SELECT COUNT(*) AS c FROM server_nodes').get()).c || 0);
   if (nodeCount === 0) {
     await db.prepare(`
       INSERT INTO server_nodes (

@@ -24,7 +24,7 @@ export class AuthService {
   }
 
   async bootstrapAdminFromEnv() {
-    const count = (await this.db.prepare('SELECT COUNT(*) AS c FROM users').get()).c;
+    const count = Number((await this.db.prepare('SELECT COUNT(*) AS c FROM users').get()).c || 0);
     if (count > 0) return;
     if (this.config.adminBootstrapUsername && this.config.adminBootstrapPassword) {
       const hash = hashPassword(this.config.adminBootstrapPassword);
@@ -36,7 +36,7 @@ export class AuthService {
   }
 
   async needsInitialSetup() {
-    return (await this.db.prepare('SELECT COUNT(*) AS c FROM users').get()).c === 0;
+    return Number((await this.db.prepare('SELECT COUNT(*) AS c FROM users').get()).c || 0) === 0;
   }
 
   getClientIp(req) {
