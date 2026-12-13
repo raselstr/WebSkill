@@ -1,0 +1,20 @@
+{
+  "name": "aegisweb-control-center",
+  "version": "1.0.0",
+  "description": "Pusat monitoring keamanan siber, deteksi kebocoran database, dan kontrol infrastruktur web (Docker, Nginx/NPM, npm, PostgreSQL, Redis).",
+  "type": "module",
+  "main": "src/server.js",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "test": "node --test tests/*.test.js",
+    "lint": "node --check src/server.js"
+  },
+  "dependencies": {
+    "maxmind": "^5.1.1",
+    "pg": "^8.16.0"
+  }
+}

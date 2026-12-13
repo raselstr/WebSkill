@@ -1,0 +1,369 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  isValidIp,
+  isValidIpOrCidr,
+  isProtectedIp,
+  validateContainerName,
+  validatePgIdentifier,
+  parseSafeJson,
+  sanitizeLogText,
+} from '../security/validators.js';
+import { appendAuditLog } from '../db/auditLog.js';
+import { runNodeCommand } from './sshExecutor.js';
+import { controlDockerContainer } from '../collectors/dockerCollector.js';
+import { generateNginxSecuritySnippet } from '../collectors/nginxCollector.js';
+import {
+  terminatePostgresSession,
+  setPostgresRoleLogin,
+  createPostgresBackup,
+} from '../collectors/postgresCollector.js';
+
+const SEVERITY_RANK = { low: 1, medium: 2, high: 3, critical: 4 };
+
+export async function getIpAllowlist(db) {
+  const row = await db.prepare("SELECT value_json FROM app_settings WHERE key = 'ip_allowlist'").get();
+  const parsed = parseSafeJson(row?.value_json, ['127.0.0.1', '::1']);
+  return Array.isArray(parsed) ? parsed : ['127.0.0.1', '::1'];
+}
+
+export async function executeRemediationAction({
+  db,
+  config,
+  actionType,
+  target,
+  alertId = null,
+  playbookId = null,
+  mode = 'manual_trigger',
+  dryRun = false,
+  actorUsername = 'system',
+  actorRole = 'admin',
+  actorUserId = null,
+  actorIp = '127.0.0.1',
+}) {
+  const alert = alertId ? await db.prepare('SELECT * FROM alerts WHERE id = ?').get(alertId) : null;
+  const isSimulation = Boolean(alert?.is_simulation);
+  const effectiveDryRun = Boolean(dryRun || isSimulation);
+  const node = await db.prepare('SELECT * FROM server_nodes WHERE is_default = 1 LIMIT 1').get();
+
+  let commandPreview = '';
+  let outputText = '';
+  let status = 'success';
+  let rollbackAction = '';
+
+  try {
+    switch (actionType) {
+      case 'BLOCK_IP_FIREWALL': {
+        const ip = String(target || '').trim();
+        if (!isValidIpOrCidr(ip)) throw new Error('Alamat IP atau CIDR tidak valid');
+        const allowlist = await getIpAllowlist(db);
+        if (isProtectedIp(ip) || allowlist.includes(ip) || (actorIp && ip === actorIp)) {
+          throw new Error(`IP ${ip} adalah alamat terlindungi, ada di allowlist, atau merupakan IP sesi Anda`);
+        }
+        commandPreview = `sudo ufw insert 1 deny from ${ip} comment "AegisWeb" && update aegis-blocklist.conf && nginx -s reload`;
+        rollbackAction = `UNBLOCK_IP:${ip}`;
+
+        if (!effectiveDryRun) {
+          const statusRes = await runNodeCommand(node, 'ufw', ['status']);
+          if (!statusRes.ok || !/^Status:\s+active/im.test(statusRes.stdout)) {
+            throw new Error('UFW tidak aktif atau tidak dapat diakses pada node ini; tidak ada perubahan firewall yang diterapkan');
+          }
+          const ufwRes = await runNodeCommand(node, 'ufw', ['insert', '1', 'deny', 'from', ip, 'comment', 'AegisWeb']);
+          if (!ufwRes.ok) throw new Error(`Gagal menerapkan aturan firewall: ${ufwRes.stderr || 'izin UFW tidak tersedia'}`);
+          await db.prepare(`
+            INSERT INTO blocked_ips (ip_address, reason, source_alert_id, scope, active, created_by, created_at)
+            VALUES (?, ?, ?, 'firewall_and_nginx', 1, ?, ?)
+          `).run(ip, alert?.title || 'Diblokir via AegisWeb Remediation', alertId, actorUsername, new Date().toISOString());
+          const nginxSync = await syncNginxBlocklist(db, node, config);
+          outputText = [
+            'UFW: aturan deny berhasil diterapkan.',
+            `Nginx Blocklist: ${nginxSync}`,
+          ].join('\n');
+        } else {
+          outputText = isSimulation
+            ? `[SIMULASI] IP ${ip} disimulasikan terblokir tanpa mengubah firewall host.`
+            : `[DRY-RUN] Akan menjalankan: ${commandPreview}`;
+        }
+        break;
+      }
+
+      case 'UNBLOCK_IP': {
+        const ip = String(target || '').trim();
+        if (!isValidIpOrCidr(ip)) throw new Error('Alamat IP tidak valid');
+        commandPreview = `sudo ufw delete deny from ${ip} && update aegis-blocklist.conf && nginx -s reload`;
+        if (!effectiveDryRun) {
+          await db.prepare('UPDATE blocked_ips SET active = 0, unblocked_at = ?, unblocked_by = ? WHERE ip_address = ? AND active = 1')
+            .run(new Date().toISOString(), actorUsername, ip);
+          const ufwRes = await runNodeCommand(node, 'ufw', ['delete', 'deny', 'from', ip]);
+          const nginxSync = await syncNginxBlocklist(db, node, config);
+          outputText = `IP ${ip} dibuka dari blocklist. UFW: ${ufwRes.ok ? 'OK' : ufwRes.stderr}. ${nginxSync}`;
+        } else {
+          outputText = `[DRY-RUN] Akan membuka blokir IP ${ip}`;
+        }
+        break;
+      }
+
+      case 'BLOCK_PORT_UFW': {
+        const port = Number(target);
+        if (!Number.isInteger(port) || port < 1 || port > 65535 || port === 22 || port === 80 || port === 443) {
+          throw new Error('Port tidak valid atau termasuk port esensial (22/80/443)');
+        }
+        commandPreview = `sudo ufw deny ${port}/tcp`;
+        rollbackAction = `ufw delete deny ${port}/tcp`;
+        if (!effectiveDryRun) {
+          const statusRes = await runNodeCommand(node, 'ufw', ['status']);
+          if (!statusRes.ok || !/^Status:\s+active/im.test(statusRes.stdout)) {
+            throw new Error('UFW tidak aktif atau tidak dapat diakses pada node ini; port tidak diubah');
+          }
+          const ufwRes = await runNodeCommand(node, 'ufw', ['deny', `${port}/tcp`]);
+          if (!ufwRes.ok) throw new Error(`Gagal menutup port lewat UFW: ${ufwRes.stderr || 'izin firewall tidak tersedia'}`);
+          outputText = `Port ${port}/tcp berhasil ditutup via UFW.`;
+        } else {
+          outputText = `[${isSimulation ? 'SIMULASI' : 'DRY-RUN'}] Akan menutup port ${port}/tcp via UFW.`;
+        }
+        break;
+      }
+
+      case 'RESTART_CONTAINER': {
+        const containerName = String(target || '').trim();
+        if (!validateContainerName(containerName)) throw new Error('Nama container tidak valid');
+        if (/^aegisweb(?:-local)?$/i.test(containerName)) {
+          throw new Error('Container AegisWeb tidak dapat me-restart dirinya sendiri; gunakan terminal pada host agar dashboard tidak terputus');
+        }
+        commandPreview = `docker restart ${containerName}`;
+        if (!effectiveDryRun) {
+          const res = await controlDockerContainer(node, containerName, 'restart');
+          outputText = res.message;
+        } else {
+          outputText = `[${isSimulation ? 'SIMULASI' : 'DRY-RUN'}] Akan me-restart container ${containerName}.`;
+        }
+        break;
+      }
+
+      case 'TERMINATE_DB_SESSION': {
+        const [dbIdStr, pidStr] = String(target || '').split(':');
+        const dbTarget = await db.prepare('SELECT * FROM db_targets WHERE id = ?').get(Number(dbIdStr));
+        const pid = Number(pidStr);
+        if (!Number.isInteger(pid) || pid <= 0) throw new Error('Target PID tidak valid (format: <dbTargetId>:<pid>)');
+        commandPreview = `SELECT pg_terminate_backend(${pid});`;
+        if (!effectiveDryRun) {
+          if (!dbTarget) throw new Error('Target database tidak ditemukan');
+          const res = await terminatePostgresSession(dbTarget, config, pid);
+          outputText = res.terminated
+            ? `Sesi PostgreSQL PID ${pid} berhasil diputus.`
+            : `PID ${pid} sudah selesai atau tidak ditemukan.`;
+        } else {
+          outputText = `[${isSimulation ? 'SIMULASI' : 'DRY-RUN'}] Akan memutus sesi PostgreSQL PID ${pid}.`;
+        }
+        break;
+      }
+
+      case 'LOCK_DB_ROLE': {
+        const [dbIdStr, roleName] = String(target || '').split(':');
+        if (!validatePgIdentifier(roleName)) throw new Error('Nama role PostgreSQL tidak valid');
+        const dbTarget = await db.prepare('SELECT * FROM db_targets WHERE id = ?').get(Number(dbIdStr));
+        commandPreview = `ALTER ROLE "${roleName}" NOLOGIN;`;
+        rollbackAction = `ALTER ROLE "${roleName}" LOGIN;`;
+        if (!effectiveDryRun) {
+          if (!dbTarget) throw new Error('Target database tidak ditemukan');
+          await setPostgresRoleLogin(dbTarget, config, roleName, false);
+          outputText = `Role database "${roleName}" berhasil dikunci (NOLOGIN).`;
+        } else {
+          outputText = `[${isSimulation ? 'SIMULASI' : 'DRY-RUN'}] Akan mengunci role database ${roleName}.`;
+        }
+        break;
+      }
+
+      case 'TRIGGER_EMERGENCY_BACKUP': {
+        const [dbIdStr, dbName] = String(target || '').split(':');
+        if (!validatePgIdentifier(dbName)) throw new Error('Nama database tidak valid');
+        const dbTarget = await db.prepare('SELECT * FROM db_targets WHERE id = ?').get(Number(dbIdStr));
+        commandPreview = `pg_dump -Fc ${dbName} | gzip > ${dbName}_emergency.backup.gz`;
+        if (!effectiveDryRun) {
+          if (!dbTarget) throw new Error('Target database tidak ditemukan');
+          const b = await createPostgresBackup(dbTarget, config, db, dbName, actorUsername);
+          outputText = `Backup darurat ${dbName} selesai (${b.sizeBytes} bytes, SHA-256: ${b.sha256.slice(0, 16)}...)`;
+        } else {
+          outputText = `[${isSimulation ? 'SIMULASI' : 'DRY-RUN'}] Akan membuat emergency backup database ${dbName}.`;
+        }
+        break;
+      }
+
+      case 'APPLY_NGINX_HARDENING': {
+        commandPreview = `write aegis-security.conf && nginx -t && nginx -s reload`;
+        if (!effectiveDryRun) {
+          outputText = await syncNginxBlocklist(db, node, config);
+        } else {
+          outputText = `[${isSimulation ? 'SIMULASI' : 'DRY-RUN'}] Akan menerapkan snippet hardening Nginx & reload aman.`;
+        }
+        break;
+      }
+
+      case 'FIX_ENV_PERMISSIONS': {
+        const envPath = String(target || '').trim();
+        if (!envPath.endsWith('/.env') || envPath.includes('..')) {
+          throw new Error('Path .env tidak valid');
+        }
+        commandPreview = `chmod 600 ${envPath}`;
+        if (!effectiveDryRun) {
+          if (node?.mode === 'ssh') {
+            const res = await runNodeCommand(node, 'chmod', ['600', envPath]);
+            if (!res.ok) throw new Error(res.stderr);
+          } else {
+            fs.chmodSync(envPath, 0o600);
+          }
+          outputText = `Permission ${envPath} berhasil dikunci ke 0600.`;
+        } else {
+          outputText = `[${isSimulation ? 'SIMULASI' : 'DRY-RUN'}] Akan menjalankan chmod 600 ${envPath}.`;
+        }
+        break;
+      }
+
+      default:
+        throw new Error(`Tipe aksi remediasi tidak dikenal: ${actionType}`);
+    }
+  } catch (err) {
+    status = 'failed';
+    outputText = sanitizeLogText(err.message || 'Gagal menjalankan aksi remediasi', 1500);
+  }
+
+  const now = new Date().toISOString();
+  const runRes = await db.prepare(`
+    INSERT INTO remediation_runs (
+      alert_id, playbook_id, action_type, target, mode, dry_run,
+      status, command_preview, output_text, rollback_action, executed_by, executed_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    alertId,
+    playbookId,
+    actionType,
+    String(target || ''),
+    mode,
+    effectiveDryRun ? 1 : 0,
+    status,
+    commandPreview,
+    outputText,
+    rollbackAction,
+    actorUsername,
+    now
+  );
+
+  if (status === 'success' && alertId && !effectiveDryRun) {
+    await db.prepare("UPDATE alerts SET status = 'mitigated', resolved_at = ?, resolved_by = ? WHERE id = ?")
+      .run(now, actorUsername, alertId);
+  } else if (status === 'success' && alertId && isSimulation) {
+    await db.prepare("UPDATE alerts SET status = 'mitigated', resolved_at = ?, resolved_by = ? WHERE id = ?")
+      .run(now, `${actorUsername} (simulasi)`, alertId);
+  }
+
+  await appendAuditLog(db, {
+    actorUserId,
+    actorUsername,
+    actorRole,
+    ipAddress: actorIp,
+    action: `remediation.${actionType.toLowerCase()}`,
+    targetType: alert ? alert.asset_type : 'system',
+    targetId: String(target || alertId || '-'),
+    status,
+    details: { mode, dryRun: effectiveDryRun, alertId, commandPreview, outputText },
+  });
+
+  return {
+    id: Number(runRes.lastInsertRowid),
+    status,
+    dryRun: effectiveDryRun,
+    commandPreview,
+    outputText,
+    rollbackAction,
+    executedAt: now,
+  };
+}
+
+async function syncNginxBlocklist(db, node, config) {
+  const activeIps = (await db.prepare('SELECT ip_address FROM blocked_ips WHERE active = 1').all()).map((r) => r.ip_address);
+  const snippet = generateNginxSecuritySnippet(activeIps);
+
+  // Store generated snippet in app data dir always so user can copy/mount it cleanly
+  const outDir = path.join(path.dirname(config.dbPath), 'nginx-snippets');
+  fs.mkdirSync(outDir, { recursive: true });
+  const localSnippetPath = path.join(outDir, 'aegis-security.conf');
+  fs.writeFileSync(localSnippetPath, snippet, 'utf8');
+
+  // Also try writing into NPM custom conf if writable
+  const npmCustomDir = node?.npm_data_dir ? path.join(node.npm_data_dir, 'nginx', 'custom') : '';
+  if (npmCustomDir && fs.existsSync(npmCustomDir)) {
+    try {
+      const targetConf = path.join(npmCustomDir, 'aegis-security.conf');
+      const tempConf = `${targetConf}.aegis-tmp`;
+      const previous = fs.existsSync(targetConf) ? fs.readFileSync(targetConf, 'utf8') : null;
+      fs.writeFileSync(tempConf, snippet, { encoding: 'utf8', mode: 0o640 });
+      fs.renameSync(tempConf, targetConf);
+      const testRes = await runNodeCommand(node, 'docker', ['exec', 'npm', 'nginx', '-t']);
+      if (testRes.ok) {
+        const reloadRes = await runNodeCommand(node, 'docker', ['exec', 'npm', 'nginx', '-s', 'reload']);
+        if (!reloadRes.ok) {
+          if (previous === null) fs.unlinkSync(targetConf);
+          else fs.writeFileSync(targetConf, previous, 'utf8');
+          await runNodeCommand(node, 'docker', ['exec', 'npm', 'nginx', '-s', 'reload']);
+          return `Reload Nginx gagal; snippet sebelumnya dipulihkan. ${reloadRes.stderr}`;
+        }
+        return `Snippet Nginx tersimpan di ${targetConf} dan NPM berhasil di-reload (${activeIps.length} IP diblokir).`;
+      }
+      if (previous === null) fs.unlinkSync(targetConf);
+      else fs.writeFileSync(targetConf, previous, 'utf8');
+      return `Konfigurasi Nginx gagal validasi; snippet sebelumnya dipulihkan. ${testRes.stderr}`;
+    } catch (err) {
+      return `Snippet tersimpan di ${localSnippetPath}. Gagal menulis ke NPM dir (${err.message}).`;
+    }
+  }
+  return `Snippet keamanan Nginx tersimpan di ${localSnippetPath} (${activeIps.length} IP di blocklist). Mount ke NPM/Nginx untuk aktivasi otomatis.`;
+}
+
+export async function evaluateAutoPlaybooks(db, config) {
+  const globalRow = await db.prepare("SELECT value_json FROM app_settings WHERE key = 'auto_remediate_global'").get();
+  const globalCfg = parseSafeJson(globalRow?.value_json, { enabled: false });
+  if (!globalCfg?.enabled) return [];
+
+  const playbooks = await db.prepare('SELECT * FROM playbooks WHERE enabled = 1').all();
+  const openAlerts = await db.prepare("SELECT * FROM alerts WHERE status = 'open' AND is_simulation = 0").all();
+  const executed = [];
+
+  for (const pb of playbooks) {
+    if (pb.last_triggered_at) {
+      const elapsedSec = (Date.now() - new Date(pb.last_triggered_at).getTime()) / 1000;
+      if (elapsedSec < pb.cooldown_sec) continue;
+    }
+
+    const minRank = SEVERITY_RANK[pb.min_severity] || 3;
+    const matching = openAlerts.filter(
+      (a) => a.category === pb.trigger_category && (SEVERITY_RANK[a.severity] || 0) >= minRank
+    );
+
+    for (const alert of matching) {
+      const evidence = parseSafeJson(alert.technical_evidence_json, {});
+      const autoActions = parseSafeJson(alert.auto_actions_json, []);
+      const candidateAction = autoActions.find((act) => act.type === pb.action_type);
+      if (!candidateAction) continue;
+
+      const hitCount = Number(evidence.hitCount || alert.occurrence_count || 1);
+      if (hitCount < pb.threshold_count) continue;
+
+      const res = await executeRemediationAction({
+        db,
+        config,
+        actionType: pb.action_type,
+        target: candidateAction.target,
+        alertId: alert.id,
+        playbookId: pb.id,
+        mode: 'auto_playbook',
+        dryRun: Boolean(pb.dry_run),
+        actorUsername: `playbook:${pb.code}`,
+        actorRole: 'system',
+      });
+      await db.prepare('UPDATE playbooks SET last_triggered_at = ? WHERE id = ?').run(new Date().toISOString(), pb.id);
+      executed.push({ playbook: pb.code, alertId: alert.id, result: res });
+      break;
+    }
+  }
+  return executed;
+}

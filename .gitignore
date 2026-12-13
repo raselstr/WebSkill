@@ -1,0 +1,30 @@
+# Dependencies
+node_modules/
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+!.deploy.env.example
+.deploy.env
+*.key
+*.pem
+*.crt
+.aegis_master.key
+secrets/
+
+# Local Runtime Data & SQLite
+data/
+*.sqlite
+*.sqlite3
+*.sqlite-shm
+*.sqlite-wal
+*.db
+backups/
+logs/
+*.log
+
+# Testing & OS
+coverage/
+.DS_Store
+Thumbs.db

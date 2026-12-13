@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <script nonce="__AEGIS_NONCE__">
+    try {
+      var saved = localStorage.getItem('aegis-color-scheme');
+      if (saved === 'light' || saved === 'dark') {
+        document.querySelector('meta[name="color-scheme"]').content = saved;
+      }
+    } catch (e) {}
+  </script>
+  <title>AegisWeb Control Center | Keamanan &amp; Infrastruktur Web</title>
+  <link rel="stylesheet" href="/styles/app.css">
+</head>
+<body>
+  <a href="#main-heading" class="skip-link visually-hidden">Langsung ke konten utama</a>
+
+  <!-- Auth / First-Time Setup Shell (shown when unauthenticated) -->
+  <div id="auth-shell" class="auth-shell" hidden>
+    <main class="auth-card">
+      <div class="brand-mark">
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M12 2L4 5v6.09c0 5.05 3.41 9.76 8 10.91 4.59-1.15 8-5.86 8-10.91V5l-8-3z"/>
+          <path d="M9 12l2 2 4-4"/>
+        </svg>
+        <div>
+          <h1 id="auth-heading">AegisWeb Control Center</h1>
+          <p class="muted">Pusat Monitoring Keamanan Siber, Database &amp; Infrastruktur Web</p>
+        </div>
+      </div>
+
+      <div id="auth-error" role="alert" class="alert-banner critical" hidden></div>
+
+      <form id="setup-form" hidden>
+        <h2>Setup Administrator Awal</h2>
+        <p class="hint">Buat akun Admin utama pertama kali. Password wajib minimal 10 karakter (huruf besar, huruf kecil, dan angka).</p>
+        <div class="field">
+          <label for="setup-username">Username Admin</label>
+          <input id="setup-username" name="username" type="text" autocomplete="username" autocorrect="off" autocapitalize="none" spellcheck="false" minlength="3" maxlength="40" required>
+        </div>
+        <div class="field">
+          <label for="setup-display">Nama Tampilan</label>
+          <input id="setup-display" name="displayName" type="text" autocomplete="name" maxlength="80" required>
+        </div>
+        <div class="field">
+          <label for="setup-password">Password Kuat</label>
+          <div class="password-row">
+            <input id="setup-password" name="password" type="password" autocomplete="new-password" minlength="10" aria-describedby="setup-pw-hint" required>
+            <button type="button" class="btn-secondary toggle-pw" data-target="setup-password" aria-pressed="false" aria-label="Tampilkan password">Lihat</button>
+          </div>
+          <span id="setup-pw-hint" class="hint">Minimal 10 karakter, kombinasi huruf besar, kecil, dan angka.</span>
+        </div>
+        <button type="submit" class="btn-primary full-width">Buat Akun &amp; Masuk</button>
+      </form>
+
+      <form id="login-form" hidden>
+        <h2>Masuk ke Pusat Kontrol</h2>
+        <div class="field">
+          <label for="login-username">Username</label>
+          <input id="login-username" name="username" type="text" autocomplete="username" autocorrect="off" autocapitalize="none" spellcheck="false" required>
+        </div>
+        <div class="field">
+          <label for="login-password">Password</label>
+          <div class="password-row">
+            <input id="login-password" name="password" type="password" autocomplete="current-password" required>
+            <button type="button" class="btn-secondary toggle-pw" data-target="login-password" aria-pressed="false" aria-label="Tampilkan password">Lihat</button>
+          </div>
+        </div>
+        <div id="login-totp-group" class="field" hidden>
+          <label for="login-totp">Kode Autentikator 2FA (6 digit)</label>
+          <input id="login-totp" name="totpCode" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="\d{6}" maxlength="6" aria-describedby="login-totp-hint">
+          <span id="login-totp-hint" class="hint">Masukkan kode 6 digit dari aplikasi Google Authenticator / Authy Anda.</span>
+        </div>
+        <button type="submit" class="btn-primary full-width">Masuk Aman</button>
+      </form>
+    </main>
+  </div>
+
+  <!-- Authenticated Application Shell -->
+  <div id="app-shell" class="app-shell" hidden>
+    <header class="topbar">
+      <div class="topbar-brand">
+        <button type="button" id="mobile-nav-btn" class="btn-icon mobile-only" aria-expanded="false" aria-controls="sidebar-nav" aria-label="Buka menu navigasi">
+          <svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M3 6h18M3 12h18M3 18h18"/>
+          </svg>
+        </button>
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M12 2L4 5v6.09c0 5.05 3.41 9.76 8 10.91 4.59-1.15 8-5.86 8-10.91V5l-8-3z"/>
+          <path d="M9 12l2 2 4-4"/>
+        </svg>
+        <span class="brand-name">AegisWeb</span>
+        <span class="badge neutral" id="topbar-node-badge">Local Server</span>
+      </div>
+
+      <div class="topbar-actions">
+        <div class="posture-pill" id="topbar-posture-pill">
+          <span class="muted">Skor Keamanan:</span>
+          <strong id="topbar-score">--</strong>
+        </div>
+        <button type="button" id="scan-now-btn" class="btn-secondary">Scan Sekarang</button>
+        <button type="button" id="theme-toggle-btn" class="btn-secondary" aria-label="Ganti tema warna">
+          <span class="theme-label-dark">Mode Gelap</span>
+          <span class="theme-label-light">Mode Terang</span>
+        </button>
+        <div class="user-chip" id="user-chip">
+          <span id="user-display-name">-</span>
+          <span class="badge info" id="user-role-badge">-</span>
+        </div>
+        <button type="button" id="logout-btn" class="btn-danger-outline">Keluar</button>
+      </div>
+    </header>
+
+    <div class="workspace-grid">
+      <aside id="sidebar-nav" class="sidebar">
+        <nav aria-label="Navigasi Utama">
+          <ul class="nav-list" id="nav-list">
+            <li><button type="button" class="nav-item" data-view="overview" aria-current="page">Ringkasan Keamanan</button></li>
+            <li><button type="button" class="nav-item" data-view="live">Live Website &amp; Pengunjung</button></li>
+            <li><button type="button" class="nav-item" data-view="websites">Website &amp; Nginx/NPM</button></li>
+            <li><button type="button" class="nav-item" data-view="security">Ancaman &amp; Serangan <span id="nav-alert-count" class="count-pill" hidden>0</span></button></li>
+            <li><button type="button" class="nav-item" data-view="database">Database &amp; Anti-Theft</button></li>
+            <li><button type="button" class="nav-item" data-view="infra">Docker, npm &amp; Server</button></li>
+            <li><button type="button" class="nav-item" data-view="playbooks">Otomatisasi &amp; Playbook</button></li>
+            <li><button type="button" class="nav-item" data-view="settings">Node, 2FA &amp; Audit Log</button></li>
+          </ul>
+        </nav>
+      </aside>
+
+      <main id="main-content" class="main-content">
+        <div class="view-header">
+          <h1 id="main-heading" tabindex="-1">Ringkasan Keamanan</h1>
+          <p id="main-subtitle" class="muted"></p>
+        </div>
+        <div id="view-root" class="view-root"></div>
+      </main>
+    </div>
+
+    <footer class="app-footer">
+      <span>AegisWeb Control Center — Zero-Trust Infrastructure &amp; Database Guard</span>
+      <span class="muted">Hash-Chained Audit • Scrypt + AES-256-GCM • Strict CSP + CSRF</span>
+    </footer>
+  </div>
+
+  <!-- Native Modal: Incident Detail & Manual/Auto Remediation -->
+  <dialog id="incident-dialog" aria-labelledby="incident-dialog-title">
+    <div class="dialog-header">
+      <h1 id="incident-dialog-title">Detail Insiden &amp; Panduan Remediasi</h1>
+      <form method="dialog">
+        <button type="submit" value="close" class="btn-secondary" aria-label="Tutup dialog detail insiden">Tutup</button>
+      </form>
+    </div>
+    <div id="incident-dialog-body" class="dialog-body"></div>
+  </dialog>
+
+  <!-- Native Modal: Logs / Config Snippet Viewer -->
+  <dialog id="logs-dialog" aria-labelledby="logs-dialog-title">
+    <div class="dialog-header">
+      <h1 id="logs-dialog-title">Inspeksi Log &amp; Konfigurasi</h1>
+      <form method="dialog">
+        <button type="submit" value="close" class="btn-secondary" aria-label="Tutup dialog log">Tutup</button>
+      </form>
+    </div>
+    <div id="logs-dialog-body" class="dialog-body"></div>
+  </dialog>
+
+  <!-- Native Modal: Destructive Confirmation -->
+  <dialog id="confirm-dialog" aria-labelledby="confirm-dialog-title">
+    <h1 id="confirm-dialog-title">Konfirmasi Tindakan</h1>
+    <p id="confirm-dialog-message"></p>
+    <form method="dialog" class="dialog-actions">
+      <button type="submit" value="cancel" class="btn-secondary" autofocus>Batal</button>
+      <button type="submit" value="confirm" class="btn-danger">Ya, Lanjutkan</button>
+    </form>
+  </dialog>
+
+  <!-- Native Modal: Step-Up Verification for High-Risk Actions -->
+  <dialog id="stepup-dialog" aria-labelledby="stepup-dialog-title" closedby="none">
+    <h1 id="stepup-dialog-title">Verifikasi Keamanan Tambahan (Step-Up)</h1>
+    <p id="stepup-dialog-desc" class="muted">Aksi berisiko tinggi membutuhkan konfirmasi ulang kredensial Anda.</p>
+    <form id="stepup-form" method="dialog">
+      <div id="stepup-password-group" class="field">
+        <label for="stepup-password">Password Akun Anda</label>
+        <input id="stepup-password" type="password" autocomplete="current-password">
+      </div>
+      <div id="stepup-totp-group" class="field" hidden>
+        <label for="stepup-totp">Kode TOTP 2FA (6 digit)</label>
+        <input id="stepup-totp" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="\d{6}" maxlength="6">
+      </div>
+      <div class="dialog-actions">
+        <button type="button" id="stepup-cancel-btn" class="btn-secondary" autofocus>Batal</button>
+        <button type="submit" value="verify" class="btn-primary">Verifikasi &amp; Jalankan</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Persistent Toast Notifications Region + Live Announcer -->
+  <div id="toast-region" class="toast-region" role="region" aria-label="Notifikasi Sistem"></div>
+  <p class="visually-hidden">Pengumuman status aplikasi</p>
+  <div id="aria-announcer" aria-live="polite" class="visually-hidden"></div>
+
+  <script nonce="__AEGIS_NONCE__" type="module" src="/js/app.js"></script>
+</body>
+</html>

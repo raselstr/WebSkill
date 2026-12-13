@@ -1,0 +1,69 @@
+services:
+  aegisweb-db:
+    image: postgres:17-alpine
+    container_name: aegisweb-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: "${AEGIS_PG_DATABASE:-aegisweb}"
+      POSTGRES_USER: "${AEGIS_PG_USER:-aegisweb}"
+      POSTGRES_PASSWORD: "${AEGIS_PG_PASSWORD:?Isi AEGIS_PG_PASSWORD di .env}"
+      PGDATA: /var/lib/postgresql/data/pgdata
+    ports:
+      - "127.0.0.1:${AEGIS_PG_LOCAL_PORT:-55432}:5432"
+    volumes:
+      - aegisweb_pg_data:/var/lib/postgresql/data
+    networks:
+      - production_network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+
+  aegisweb:
+    build: .
+    container_name: aegisweb
+    restart: unless-stopped
+    env_file:
+      - .env
+    depends_on:
+      aegisweb-db:
+        condition: service_healthy
+    environment:
+      PORT: "8443"
+      HOST: "0.0.0.0"
+      AEGIS_DATABASE_URL: "postgresql://${AEGIS_PG_USER:-aegisweb}:${AEGIS_PG_PASSWORD}@aegisweb-db:5432/${AEGIS_PG_DATABASE:-aegisweb}"
+      AEGIS_DB_PATH: "/app/data/aegisweb.sqlite"
+      GEOIP_CITY_DB_PATH: "/app/data/GeoLite2-City.mmdb"
+      NPM_DATA_DIR: "/srv/docker/infra/npm/data"
+      BACKUP_ROOT: "/srv/backups"
+      APPS_SCAN_ROOT: "/srv/docker/apps"
+      PG_DEFAULT_HOST: "postgres"
+      REDIS_DEFAULT_HOST: "redis"
+    ports:
+      # Bound to localhost only; expose publicly through Nginx Proxy Manager with HTTPS!
+      - "127.0.0.1:8443:8443"
+    volumes:
+      - ./data:/app/data
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ../../infra/npm/data:/srv/docker/infra/npm/data
+      - ../../../backups:/srv/backups
+      - ..:/srv/docker/apps:ro
+    networks:
+      - production_network
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+
+volumes:
+  aegisweb_pg_data:
+
+networks:
+  production_network:
+    external: true
