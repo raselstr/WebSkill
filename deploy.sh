@@ -7,6 +7,15 @@ cd "$APP_DIR"
 say() { printf '%s\n' "$*"; }
 fail() { say "GAGAL: $*" >&2; exit 1; }
 
+ssh_deploy() {
+  local ssh_config="${DEPLOY_SSH_CONFIG:-${HOME}/.ssh/config}"
+  if [[ -f "$ssh_config" ]]; then
+    command ssh -F "$ssh_config" "$@"
+  else
+    command ssh "$@"
+  fi
+}
+
 env_value() {
   sed -n "s/^$1=//p" .env | tail -n 1
 }
@@ -151,7 +160,7 @@ deploy_full() {
   [[ "$DEPLOY_REMOTE_DIR" =~ ^[a-zA-Z0-9_./-]+$ ]] || fail "DEPLOY_REMOTE_DIR hanya boleh berisi huruf, angka, titik, garis miring, garis bawah, dan tanda hubung."
 
   say "Memeriksa koneksi ke server ${DEPLOY_SSH_TARGET}..."
-  ssh -o BatchMode=yes -o ConnectTimeout=8 "$DEPLOY_SSH_TARGET" \
+  ssh_deploy -o BatchMode=yes -o ConnectTimeout=8 "$DEPLOY_SSH_TARGET" \
     "test -d '$DEPLOY_REMOTE_DIR/.git' && git -C '$DEPLOY_REMOTE_DIR' remote get-url origin >/dev/null && docker compose version >/dev/null" \
     || fail "SSH, folder repository, remote Git, atau Docker Compose di server belum siap. Belum ada commit/push yang dilakukan."
 
@@ -169,7 +178,7 @@ deploy_full() {
   remote_command="cd '$DEPLOY_REMOTE_DIR' && git fetch origin '$branch' && git checkout '$branch' && git pull --ff-only origin '$branch' && bash scripts/deploy-server.sh"
   quoted="'${remote_command//\'/\'\\\'\'}'"
   say "Membangun ulang layanan AegisWeb di Docker server..."
-  ssh -o BatchMode=yes -o ConnectTimeout=8 "$DEPLOY_SSH_TARGET" "bash -lc $quoted"
+  ssh_deploy -o BatchMode=yes -o ConnectTimeout=8 "$DEPLOY_SSH_TARGET" "bash -lc $quoted"
   say "Deploy selesai. Alamat web mengikuti domain/proxy yang sudah dikonfigurasi pada server."
 }
 
