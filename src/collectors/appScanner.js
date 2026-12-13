@@ -170,6 +170,12 @@ export async function scanApplications(appsRoot, db) {
           autoActions: f.autoAction ? [f.autoAction] : [],
         });
       }
+      if (!appInfo.unreadable && !appInfo.findings.some((f) => f.code === 'env_world_readable')) {
+        await db.prepare(`
+          UPDATE alerts SET status = 'resolved', resolved_at = ?, resolved_by = 'application_posture_monitor'
+          WHERE dedupe_key = ? AND status IN ('open', 'acknowledged', 'mitigated')
+        `).run(new Date().toISOString(), `app:${dir.name}:env_world_readable`);
+      }
     }
 
     apps.push(appInfo);

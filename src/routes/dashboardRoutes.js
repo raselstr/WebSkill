@@ -52,7 +52,10 @@ export async function handleDashboardRoutes(req, res, url, ctx) {
     let penalty = 0;
     for (const a of openAlerts) {
       counts[a.severity] = (counts[a.severity] || 0) + 1;
-      if (!a.is_simulation) {
+      const evidence = parseSafeJson(a.technical_evidence_json, {});
+      const isConfirmedPostureRisk = !['intrusion', 'web_error'].includes(a.category) &&
+        !(a.category === 'db_theft' && evidence.auth_method === 'trust' && ['127.0.0.1', '::1'].includes(evidence.address));
+      if (!a.is_simulation && isConfirmedPostureRisk) {
         penalty += a.severity === 'critical' ? 22 : a.severity === 'high' ? 12 : a.severity === 'medium' ? 5 : 2;
       }
     }
@@ -60,6 +63,7 @@ export async function handleDashboardRoutes(req, res, url, ctx) {
 
     return sendJson(res, 200, {
       postureScore,
+      postureScoreBasis: 'Skor merangkum risiko konfigurasi dan keamanan yang terdeteksi. Percobaan serangan yang ditolak dan gangguan HTTP ditampilkan sebagai insiden terpisah, bukan dianggap sebagai bukti website berhasil ditembus.',
       alertCounts: counts,
       openAlertsCount: openAlerts.length,
       simulationCount: openAlerts.filter((a) => a.is_simulation).length,

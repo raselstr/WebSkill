@@ -175,8 +175,33 @@ export async function collectNpmAndNginxState(node, db) {
   }
 
   if (db) {
+    const activeNginxKeys = new Set(allAlerts
+      .filter((a) => a.source === 'nginx' && !a.isSimulation)
+      .map((a) => a.dedupeKey));
     for (const a of allAlerts) {
       await upsertAlert(db, a);
+      const classification = a.technicalEvidence?.classification;
+      if (!a.isSimulation && ['blocked_or_missing_probe', 'scanner_activity'].includes(classification)) {
+        await db.prepare(`
+          UPDATE alerts SET status = 'resolved', resolved_at = ?, resolved_by = 'nginx_log_monitor'
+          WHERE dedupe_key = ? AND status IN ('open', 'acknowledged', 'mitigated')
+        `).run(new Date().toISOString(), a.dedupeKey);
+      }
+    }
+    if (logSources.length > 0) {
+      const currentAlerts = await db.prepare(`
+        SELECT id, dedupe_key FROM alerts
+        WHERE source = 'nginx' AND is_simulation = 0
+          AND status IN ('open', 'acknowledged', 'mitigated')
+      `).all();
+      const resolvedAt = new Date().toISOString();
+      for (const alert of currentAlerts) {
+        if (activeNginxKeys.has(alert.dedupe_key)) continue;
+        await db.prepare(`
+          UPDATE alerts SET status = 'resolved', resolved_at = ?, resolved_by = 'nginx_log_window'
+          WHERE id = ? AND status IN ('open', 'acknowledged', 'mitigated')
+        `).run(resolvedAt, alert.id);
+      }
     }
   }
 

@@ -9,7 +9,7 @@ export async function initializeGeoIp(databasePath) {
   reader = null;
   if (!databasePath || !fs.existsSync(databasePath)) {
     state = 'database_missing';
-    return { ready: false, reason: 'Berkas GeoLite2-City.mmdb belum dipasang' };
+    return { ready: false, reason: 'Berkas database lokasi IP lokal belum dipasang' };
   }
   try {
     reader = await maxmind.open(databasePath);

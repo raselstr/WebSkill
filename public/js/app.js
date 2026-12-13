@@ -63,11 +63,8 @@ for (const dlg of [incidentDialog, logsDialog, confirmDialog, stepupDialog]) {
   });
 }
 
-// Toast Notification Helper (popover="manual" + ariaNotify / live region fallback + modal suppression)
+// Toast Notification Helper (popover="manual" + ariaNotify / live region fallback)
 export function showToast(message, variant = 'info') {
-  if (document.querySelector('dialog[open]')) {
-    return; // Suppress toast announcements while modal dialog is open
-  }
   const toast = el(
     'div',
     { popover: 'manual', className: `toast-item ${variant}` },
@@ -296,6 +293,18 @@ export function openIncidentDialog(alert, onUpdated) {
           if (!ok) return;
         }
         actionButton.disabled = true;
+        actionButton.setAttribute('aria-busy', 'true');
+        const startedAt = performance.now();
+        resultBox.hidden = false;
+        resultBox.className = 'alert-banner info remediation-progress';
+        resultBox.setAttribute('role', 'status');
+        resultBox.setAttribute('aria-live', 'polite');
+        clearAndAppend(
+          resultBox,
+          el('strong', { text: 'Perintah sedang dijalankan' }),
+          el('p', { text: 'Menunggu server menyelesaikan tindakan dan mengirim hasilnya…' }),
+          el('progress', { className: 'remediation-progress-bar', 'aria-label': 'Perintah sedang diproses' })
+        );
         try {
           const res = await apiFetch('/api/remediate', {
             method: 'POST',
@@ -322,12 +331,14 @@ export function openIncidentDialog(alert, onUpdated) {
             resultBox,
             el('strong', { text: resultTitle }),
             el('p', { text: resultMessage }),
+            el('p', { className: 'muted', text: `Waktu proses: ${((performance.now() - startedAt) / 1000).toFixed(1)} detik.` }),
             succeeded && !simulated
               ? el('p', { className: 'muted', text: 'Catatan tersimpan di Otomatisasi & Playbook → Riwayat Eksekusi Remediasi.' })
               : null,
             el('code', { text: res.commandPreview }),
             el('pre', { text: res.outputText })
           );
+          showToast(succeeded ? resultTitle : 'Tindakan gagal; periksa detail insiden.', succeeded ? (simulated ? 'info' : 'ok') : 'danger');
           if (onUpdated) onUpdated();
         } catch (err) {
           resultBox.hidden = false;
@@ -342,6 +353,7 @@ export function openIncidentDialog(alert, onUpdated) {
           );
         } finally {
           actionButton.disabled = false;
+          actionButton.removeAttribute('aria-busy');
         }
       },
     })
@@ -511,13 +523,22 @@ document.getElementById('nav-list').addEventListener('click', (e) => {
 });
 
 document.getElementById('scan-now-btn').addEventListener('click', async () => {
+  const button = document.getElementById('scan-now-btn');
+  const originalLabel = button.textContent;
+  const startedAt = performance.now();
+  button.disabled = true;
+  button.setAttribute('aria-busy', 'true');
+  button.textContent = 'Pemindaian sedang berjalan…';
   try {
-    showToast('Memulai pemindaian penuh seluruh website, Docker, Nginx, & database...', 'info');
     await apiFetch('/api/scan-now', { method: 'POST' });
-    showToast('Pemindaian penuh selesai!', 'ok');
+    showToast(`Pemindaian penuh selesai dalam ${((performance.now() - startedAt) / 1000).toFixed(1)} detik.`, 'ok');
     navigateTo(appState.currentView);
   } catch (err) {
     showToast(err.message, 'danger');
+  } finally {
+    button.disabled = false;
+    button.removeAttribute('aria-busy');
+    button.textContent = originalLabel;
   }
 });
 

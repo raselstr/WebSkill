@@ -38,7 +38,7 @@ services:
       HOST: "0.0.0.0"
       AEGIS_DATABASE_URL: "postgresql://${AEGIS_PG_USER:-aegisweb}:${AEGIS_PG_PASSWORD}@aegisweb-db:5432/${AEGIS_PG_DATABASE:-aegisweb}"
       AEGIS_DB_PATH: "/app/data/aegisweb.sqlite"
-      GEOIP_CITY_DB_PATH: "/app/data/GeoLite2-City.mmdb"
+      GEOIP_CITY_DB_PATH: "/app/data/dbip-city-lite.mmdb"
       NPM_DATA_DIR: "/srv/docker/infra/npm/data"
       BACKUP_ROOT: "/srv/backups"
       APPS_SCAN_ROOT: "/srv/docker/apps"

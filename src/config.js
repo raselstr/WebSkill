@@ -78,7 +78,7 @@ export function createConfig(overrides = {}) {
     dbPath,
     databaseUrl: overrides.databaseUrl || process.env.AEGIS_DATABASE_URL || process.env.DATABASE_URL || '',
     databaseSchema: overrides.databaseSchema || process.env.AEGIS_DATABASE_SCHEMA || '',
-    geoIpDbPath: resolvePath(overrides.geoIpDbPath || process.env.GEOIP_CITY_DB_PATH, './data/GeoLite2-City.mmdb'),
+    geoIpDbPath: resolvePath(overrides.geoIpDbPath || process.env.GEOIP_CITY_DB_PATH, './data/dbip-city-lite.mmdb'),
     masterKey,
     cookieSecure: String(overrides.cookieSecure ?? process.env.COOKIE_SECURE ?? 'false').toLowerCase() === 'true',
     trustProxy: String(overrides.trustProxy ?? process.env.TRUST_PROXY ?? 'true').toLowerCase() === 'true',

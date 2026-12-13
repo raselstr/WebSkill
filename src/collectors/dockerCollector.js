@@ -203,6 +203,7 @@ export async function collectDockerInventory(node, db) {
       const list = await dockerSocketRequest(socketPath, 'GET', '/containers/json?all=1');
       const networks = await dockerSocketRequest(socketPath, 'GET', '/networks');
       const containers = [];
+      const activeExposureKeys = new Set();
       for (const c of list) {
         const inspect = await dockerSocketRequest(socketPath, 'GET', `/containers/${c.Id}/json`);
         let stats = null;
@@ -221,8 +222,10 @@ export async function collectDockerInventory(node, db) {
         if (db) {
           for (const f of findings) {
             if (f.severity === 'critical' || f.severity === 'high') {
+              const dedupeKey = `docker:${parsed.name}:${f.code}`;
+              if (f.code.startsWith('exposed_port_')) activeExposureKeys.add(dedupeKey);
               await upsertAlert(db, {
-                dedupeKey: `docker:${parsed.name}:${f.code}`,
+                dedupeKey,
                 source: 'docker',
                 assetType: 'container',
                 assetName: parsed.name,
@@ -243,6 +246,21 @@ export async function collectDockerInventory(node, db) {
               });
             }
           }
+        }
+      }
+      if (db) {
+        const exposureAlerts = await db.prepare(`
+          SELECT id, dedupe_key FROM alerts
+          WHERE source = 'docker' AND dedupe_key LIKE 'docker:%:exposed_port_%'
+            AND status IN ('open', 'acknowledged', 'mitigated')
+        `).all();
+        const resolvedAt = new Date().toISOString();
+        for (const alert of exposureAlerts) {
+          if (activeExposureKeys.has(alert.dedupe_key)) continue;
+          await db.prepare(`
+            UPDATE alerts SET status = 'resolved', resolved_at = ?, resolved_by = 'docker_posture_monitor'
+            WHERE id = ? AND status IN ('open', 'acknowledged', 'mitigated')
+          `).run(resolvedAt, alert.id);
         }
       }
       return {

@@ -42,7 +42,8 @@ export async function renderOverviewView(root, ctx) {
       { className: 'card' },
       el('span', { className: 'muted', text: 'Skor Postur Keamanan' }),
       el('div', { className: `kpi-value`, text: `${data.postureScore}/100` }),
-      el('span', { className: `badge ${scoreCls}`, text: data.postureScore >= 85 ? 'Aman Terkendali' : data.postureScore >= 60 ? 'Perlu Perhatian' : 'Berisiko Tinggi' })
+      el('span', { className: `badge ${scoreCls}`, text: data.postureScore >= 85 ? 'Aman Terkendali' : data.postureScore >= 60 ? 'Perlu Perhatian' : 'Berisiko Tinggi' }),
+      el('p', { className: 'muted', text: data.postureScoreBasis })
     ),
     el(
       'article',

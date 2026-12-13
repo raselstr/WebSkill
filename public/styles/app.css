@@ -542,6 +542,14 @@ input:user-invalid, select:user-invalid, textarea:user-invalid {
 .alert-banner.critical { border-inline-start: 4px solid var(--danger); }
 .alert-banner.warn { border-inline-start: 4px solid var(--warn); }
 .alert-banner.ok { border-inline-start: 4px solid var(--ok); }
+.alert-banner.info { border-inline-start: 4px solid var(--accent); }
+
+.remediation-progress-bar {
+  display: block;
+  inline-size: 100%;
+  block-size: 0.65rem;
+  accent-color: var(--accent);
+}
 
 /* Responsive Data Tables (following modern-web-guidance) */
 .table-wrapper {

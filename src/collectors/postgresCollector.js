@@ -201,7 +201,7 @@ export function analyzePgExfiltrationIndicators({
         summary: loopbackOnly
           ? `Baris ${rule.line_number} memakai trust untuk ${scope}. Aturan ${rule.database?.join(', ') || 'database'} hanya cocok dari namespace jaringan PostgreSQL sendiri; ini bukan akses dari internet.`
           : `Baris ${rule.line_number} memakai trust untuk ${rule.database?.join(', ') || 'database'} dari ${rule.address || 'jaringan non-lokal'}. Klien yang cocok dapat masuk tanpa password.`,
-        technicalEvidence: rule,
+        technicalEvidence: { ...rule, classification: loopbackOnly ? 'loopback_trust_only' : 'remote_trust_rule' },
         impactDescription: loopbackOnly
           ? 'Aturan ini tidak menerima koneksi dari alamat jaringan luar. Risikonya terbatas pada proses yang sudah berjalan di namespace container PostgreSQL.'
           : 'Klien dari rentang alamat ini dapat mencoba login sebagai role PostgreSQL tanpa password; dampak bergantung pada hak akses role yang diminta.',
@@ -350,7 +350,15 @@ export async function inspectPostgresTarget(target, config, db, { exposedPublicl
     const securityScore = Math.max(20, 100 - alerts.reduce((s, a) => s + (a.severity === 'critical' ? 30 : a.severity === 'high' ? 18 : 8), 0));
 
     if (db) {
-      for (const a of alerts) await upsertAlert(db, a);
+      for (const a of alerts) {
+        await upsertAlert(db, a);
+        if (a.technicalEvidence?.classification === 'loopback_trust_only') {
+          await db.prepare(`
+            UPDATE alerts SET status = 'resolved', resolved_at = ?, resolved_by = 'postgres_posture_monitor'
+            WHERE dedupe_key = ? AND status IN ('open', 'acknowledged', 'mitigated')
+          `).run(new Date().toISOString(), a.dedupeKey);
+        }
+      }
       await db.prepare('UPDATE db_targets SET status = ?, security_score = ?, last_checked_at = ?, last_error = ? WHERE id = ?')
         .run('connected', securityScore, new Date().toISOString(), '', target.id);
     }

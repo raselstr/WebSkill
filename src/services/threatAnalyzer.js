@@ -114,7 +114,7 @@ function classifyAttack(sigId, count, strongHits, statuses) {
   if (sigId === 'secret_probe' && statuses.includes(200)) {
     return { classification: 'possible_exposure', confidence: 'high' };
   }
-  if (statuses.length > 0 && statuses.every((status) => status >= 400)) {
+  if (statuses.length > 0 && statuses.every((status) => status < 200 || status >= 300)) {
     return { classification: 'blocked_or_missing_probe', confidence: strongHits > 0 ? 'high' : 'medium' };
   }
   if (strongHits > 0 || count >= 3) return { classification: 'exploit_attempt', confidence: 'high' };
@@ -137,11 +137,11 @@ export function parseNginxAccessLine(line) {
     };
   }
   // NPM format often starts with [timestamp] - status ... or includes client IP
-  const npmMatch = line.match(/\[([^\]]+)\]\s+(?:-\s+)?(\d{3})\s+(\d{3})?\s*-\s*([A-Z]+)\s+https?\s+(\S+)\s+"([^"]+)"\s+\[Client\s+([^\]]+)\]/i);
+  const npmMatch = line.match(/\[([^\]]+)\]\s+(?:-\s+)?(\d{3})\s+(\d{3})?\s*-\s*([A-Z]+)\s+https?\s+(\S+)\s+"([^"]+)"\s+\[Client\s+([^\]]+)\](?:\s+\[Length\s+(\d+)\])?.*?"([^"]*)"\s+"[^"]*"\s*$/i);
   if (npmMatch) {
     let targetUrl;
     try {
-      targetUrl = new URL(`http://${npmMatch[5]}`);
+      targetUrl = new URL(`http://${npmMatch[5]}${npmMatch[6]}`);
     } catch {
       targetUrl = null;
     }
@@ -149,12 +149,12 @@ export function parseNginxAccessLine(line) {
       ip: npmMatch[7].trim(),
       timestamp: npmMatch[1],
       method: npmMatch[4],
-      path: targetUrl ? `${targetUrl.pathname}${targetUrl.search}` : '/',
+      path: targetUrl ? `${targetUrl.pathname}${targetUrl.search}` : npmMatch[6],
       host: targetUrl?.host || npmMatch[5],
       status: Number(npmMatch[2]),
-      bytes: 0,
+      bytes: Number(npmMatch[8] || 0),
       referer: '-',
-      userAgent: npmMatch[6],
+      userAgent: npmMatch[9] || '',
       raw: line,
     };
   }
@@ -180,6 +180,13 @@ export function analyzeNginxLines(lines, { assetName = 'nginx', isSimulation = f
   const ipBuckets = new Map();
   const errorCounts = { http5xx: 0, http4xx: 0, badGateway: 0, samples5xx: [] };
   const attackFindings = new Map();
+  const homepageResponseSizes = new Set();
+
+  for (const rawLine of lines) {
+    const parsed = parseNginxAccessLine(rawLine);
+    if (!parsed || parsed.status !== 200 || parsed.bytes <= 0) continue;
+    if (requestParts(parsed.path).pathname === '/') homepageResponseSizes.add(parsed.bytes);
+  }
 
   for (const rawLine of lines) {
     if (!rawLine || !rawLine.trim()) continue;
@@ -207,11 +214,13 @@ export function analyzeNginxLines(lines, { assetName = 'nginx', isSimulation = f
     }
 
     if (isValidIp(ip) && !isProtectedIp(ip)) {
-      const stats = ipBuckets.get(ip) || { total: 0, errors4xx: 0, login401: 0, paths: new Set() };
+      const stats = ipBuckets.get(ip) || { total: 0, errors4xx: 0, successfulResponses: 0, login401: 0, loginSuccess: 0, paths: new Set() };
       stats.total += 1;
       if (parsed.status >= 400 && parsed.status < 500) stats.errors4xx += 1;
-      if ((parsed.status === 401 || parsed.status === 403) && /login|auth|admin|token|signin/i.test(parsed.path)) {
-        stats.login401 += 1;
+      else if (parsed.status >= 200 && parsed.status < 400) stats.successfulResponses += 1;
+      if (/login|auth|admin|token|signin/i.test(parsed.path)) {
+        if (parsed.status === 401 || parsed.status === 403) stats.login401 += 1;
+        else if (String(parsed.method || '').toUpperCase() === 'POST' && parsed.status >= 200 && parsed.status < 300) stats.loginSuccess += 1;
       }
       if (stats.paths.size < 10) stats.paths.add(parsed.path);
       ipBuckets.set(ip, stats);
@@ -223,6 +232,7 @@ export function analyzeNginxLines(lines, { assetName = 'nginx', isSimulation = f
     const queryText = normalizeInspectionText(query);
     const inspectText = normalizeInspectionText(`${parsed.path} ${parsed.userAgent}`);
     for (const sig of WEB_ATTACK_SIGNATURES) {
+      const signatureText = sig.id === 'secret_probe' ? normalizeInspectionText(pathname) : inspectText;
       // Request bodies are not present in Nginx access logs. A successful form
       // submission may legitimately mention exploit terms in its query text.
       // Do not treat that business input as an attack unless the path or agent
@@ -231,20 +241,25 @@ export function analyzeNginxLines(lines, { assetName = 'nginx', isSimulation = f
           sig.regex.test(queryText) && !sig.regex.test(pathAndAgentText)) {
         continue;
       }
-      if (sig.regex.test(inspectText)) {
+      if (sig.regex.test(signatureText)) {
         const strongPattern = STRONG_ATTACK_SIGNATURES[sig.id];
-        const strongHit = Boolean(strongPattern?.test(inspectText));
+        const strongHit = Boolean(strongPattern?.test(signatureText));
+        const likelyFallback = sig.id === 'secret_probe' && parsed.status === 200 && parsed.bytes > 0 &&
+          [...homepageResponseSizes].some((size) => Math.abs(size - parsed.bytes) <= Math.max(16, Math.floor(size * 0.002)));
         const key = `${sig.id}:${ip}:${assetName}`;
         const existing = attackFindings.get(key);
         if (existing) {
           existing.count += 1;
           existing.statuses.add(parsed.status);
           if (strongHit) existing.strongHits += 1;
-          if (existing.samples.length < 4) existing.samples.push(sanitizeLogText(`${parsed.method} ${parsed.path} [${parsed.status}]`, 240));
+          if (existing.samples.length < 4) existing.samples.push(sanitizeLogText(`${parsed.method} ${parsed.path} [${parsed.status}]${parsed.bytes ? ` [${parsed.bytes} bytes]` : ''}`, 240));
           // Escalate if secret probe got HTTP 200!
           if (sig.id === 'secret_probe' && parsed.status === 200) {
-            existing.severity = 'high';
-            existing.exposed200 = true;
+            existing.likelyFallback ||= likelyFallback;
+            if (!likelyFallback) {
+              existing.severity = 'high';
+              existing.exposed200 = true;
+            }
           }
         } else {
           attackFindings.set(key, {
@@ -254,9 +269,10 @@ export function analyzeNginxLines(lines, { assetName = 'nginx', isSimulation = f
             count: 1,
             strongHits: strongHit ? 1 : 0,
             statuses: new Set([parsed.status]),
-            exposed200: sig.id === 'secret_probe' && parsed.status === 200,
-            severity: sig.id === 'secret_probe' && parsed.status === 200 ? 'high' : sig.severity,
-            samples: [sanitizeLogText(`${parsed.method} ${parsed.path} [${parsed.status}]`, 240)],
+            exposed200: sig.id === 'secret_probe' && parsed.status === 200 && !likelyFallback,
+            likelyFallback,
+            severity: sig.id === 'secret_probe' && parsed.status === 200 && !likelyFallback ? 'high' : sig.severity,
+            samples: [sanitizeLogText(`${parsed.method} ${parsed.path} [${parsed.status}]${parsed.bytes ? ` [${parsed.bytes} bytes]` : ''}`, 240)],
           });
         }
       }
@@ -268,7 +284,9 @@ export function analyzeNginxLines(lines, { assetName = 'nginx', isSimulation = f
   for (const [key, item] of attackFindings.entries()) {
     const canBlockIp = isValidIp(item.ip) && !isProtectedIp(item.ip);
     const manualSteps = [...item.sig.manualSteps];
-    const classified = classifyAttack(item.sig.id, item.count, item.strongHits, [...item.statuses]);
+    const classified = item.likelyFallback && !item.exposed200
+      ? { classification: 'blocked_or_missing_probe', confidence: 'medium' }
+      : classifyAttack(item.sig.id, item.count, item.strongHits, [...item.statuses]);
     const offerWebBlock = canBlockIp && classified.confidence === 'high' && item.sig.id !== 'scanner_ua';
     if (canBlockIp) {
       manualSteps.push('Gunakan aksi blokir web di bawah hanya jika alamat sumber bukan milik pengguna, kantor, VPN, atau pemantau resmi.');
@@ -285,19 +303,22 @@ export function analyzeNginxLines(lines, { assetName = 'nginx', isSimulation = f
       source: isSimulation ? 'drill' : 'nginx',
       assetType: 'website',
       assetName: item.assetName,
-      severity: item.severity,
+      severity: item.likelyFallback && !item.exposed200 ? 'medium' : item.severity,
       category: item.sig.category,
       title: item.exposed200
         ? `Potensi file sensitif terakses (HTTP 200) dari ${item.ip}`
         : `${item.sig.label} dari ${item.ip} (${item.count}x)`,
       summary: item.exposed200
         ? `Permintaan ke file sensitif mendapat HTTP 200 pada ${item.assetName}. Ini perlu diverifikasi; respons 200 saja belum membuktikan isi file berhasil dibaca.`
+        : item.likelyFallback
+          ? `Probe file sensitif menerima respons yang ukurannya hampir sama dengan halaman utama ${item.assetName}; ini kemungkinan fallback halaman aplikasi, bukan berkas rahasia.`
         : `Terdeteksi ${item.count} permintaan mencurigakan pola ${item.sig.id} dari IP ${item.ip} ke ${item.assetName}.`,
       technicalEvidence: {
         attackerIp: item.ip,
         signature: item.sig.id,
         hitCount: item.count,
         exposed200: item.exposed200,
+        likelyFallback: item.likelyFallback,
         classification: classified.classification,
         confidence: classified.confidence,
         httpStatuses: [...item.statuses],
@@ -322,7 +343,15 @@ export function analyzeNginxLines(lines, { assetName = 'nginx', isSimulation = f
         category: 'intrusion',
         title: `Brute Force Login / Auth dari ${ip} (${stats.login401} gagal)`,
         summary: `IP ${ip} melakukan ${stats.login401} percobaan login/auth ditolak (401/403) pada ${assetName}.`,
-        technicalEvidence: { attackerIp: ip, failedAuthCount: stats.login401, totalHits: stats.total, paths: [...stats.paths] },
+        technicalEvidence: {
+          attackerIp: ip,
+          failedAuthCount: stats.login401,
+          successfulAuthResponses: stats.loginSuccess,
+          totalHits: stats.total,
+          classification: stats.loginSuccess === 0 ? 'blocked_or_missing_probe' : 'suspicious_request',
+          confidence: 'high',
+          paths: [...stats.paths],
+        },
         impactDescription: 'Serangan brute force atau credential stuffing berisiko mengambil alih akun admin/user jika tidak dibatasi.',
         manualSteps: [
           `Blokir IP penyerang: sudo ufw insert 1 deny from ${ip}`,
@@ -331,7 +360,8 @@ export function analyzeNginxLines(lines, { assetName = 'nginx', isSimulation = f
         autoActions: [{ type: 'BLOCK_IP_FIREWALL', label: `Blokir IP ${ip}`, target: ip, risk: 'medium' }],
         isSimulation,
       });
-    } else if (stats.errors4xx >= 30 || stats.total >= 120) {
+    } else if (stats.errors4xx >= 30) {
+      const mostlyRejected = stats.total > 0 && (stats.errors4xx / stats.total) >= 0.2;
       alerts.push({
         dedupeKey: `${isSimulation ? 'sim:' : ''}nginx:flood:${ip}:${assetName}`,
         source: isSimulation ? 'drill' : 'nginx',
@@ -341,7 +371,15 @@ export function analyzeNginxLines(lines, { assetName = 'nginx', isSimulation = f
         category: 'intrusion',
         title: `Lonjakan Traffic / Fuzzing 4xx dari ${ip}`,
         summary: `IP ${ip} menghasilkan ${stats.total} request (${stats.errors4xx} error 4xx) dalam jendela log terbaru.`,
-        technicalEvidence: { attackerIp: ip, totalHits: stats.total, errors4xx: stats.errors4xx, paths: [...stats.paths] },
+        technicalEvidence: {
+          attackerIp: ip,
+          totalHits: stats.total,
+          errors4xx: stats.errors4xx,
+          successfulResponses: stats.successfulResponses,
+          classification: mostlyRejected ? 'blocked_or_missing_probe' : 'suspicious_request',
+          confidence: mostlyRejected ? 'high' : 'medium',
+          paths: [...stats.paths],
+        },
         impactDescription: 'Potensi directory brute-forcing atau DoS ringan yang membebani backend aplikasi.',
         manualSteps: [
           `Evaluasi apakah IP ${ip} adalah bot berbahaya; blokir via UFW atau Fail2Ban jika bukan traffic sah.`,
@@ -354,7 +392,7 @@ export function analyzeNginxLines(lines, { assetName = 'nginx', isSimulation = f
   }
 
   // HTTP 5xx & Bad Gateway error detection
-  if (errorCounts.http5xx >= 3 || errorCounts.badGateway >= 2) {
+  if (assetName !== 'fallback_http' && (errorCounts.http5xx >= 3 || errorCounts.badGateway >= 5)) {
     alerts.push({
       dedupeKey: `${isSimulation ? 'sim:' : ''}nginx:5xx:${assetName}`,
       source: isSimulation ? 'drill' : 'nginx',

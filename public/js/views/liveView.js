@@ -34,8 +34,11 @@ export async function renderLiveView(root, ctx) {
       );
 
       const geoNotice = data.geoIp.ready
-        ? el('div', { className: 'alert-banner info' }, el('p', { text: 'Lokasi berasal dari GeoLite2 lokal dan hanya perkiraan berdasarkan IP; lokasi rumah atau alamat pasti tidak dapat diketahui dari sini.' }))
-        : el('div', { className: 'alert-banner warn' }, el('strong', { text: 'Lokasi negara/kota belum aktif' }), el('p', { text: 'Akses tetap dicatat. Pasang berkas GeoLite2-City.mmdb dari MaxMind di folder data agar lokasi perkiraan dapat ditampilkan; IP tidak dikirim ke layanan luar.' }));
+        ? el('div', { className: 'alert-banner info' }, el('p', { text: 'Lokasi berasal dari DB-IP Lite City lokal dan hanya perkiraan berdasarkan IP; lokasi rumah atau alamat pasti tidak dapat diketahui dari sini.' }))
+        : el('div', { className: 'alert-banner warn' }, el('strong', { text: 'Lokasi negara/kota belum aktif' }), el('p', { text: 'Akses tetap dicatat. Pasang database DB-IP Lite City di folder data agar lokasi perkiraan dapat ditampilkan; IP tidak dikirim ke layanan luar.' }));
+      const geoAttribution = el('p', { className: 'muted' },
+        el('a', { href: 'https://db-ip.com', target: '_blank', rel: 'noreferrer noopener', text: 'IP Geolocation by DB-IP' })
+      );
 
       const websiteTable = createResponsiveTable({
         caption: 'Status website dan hasil pemeriksaan 24 jam terakhir',
@@ -103,6 +106,7 @@ export async function renderLiveView(root, ctx) {
         summary,
         el('p', { className: 'muted', text: `Data diperbarui ${formatTime(data.generatedAt)}. Halaman ini menyegarkan otomatis setiap 10 detik; catatan akses disimpan selama 24 jam.` }),
         geoNotice,
+        geoAttribution,
         connectionCard,
         el('section', { className: 'card' }, el('h2', { text: 'Kondisi semua website' }), websiteTable),
         el('section', { className: 'card' }, el('h2', { text: 'Siapa yang mengakses' }), el('p', { className: 'muted', text: 'Identitas akun hanya muncul jika pengunjung masuk ke AegisWeb. Untuk pengunjung website lain, yang tersedia adalah IP, browser, halaman, dan lokasi perkiraan dari access log Nginx/NPM.' }), visitorTable),
