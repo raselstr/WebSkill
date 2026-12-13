@@ -85,3 +85,4 @@ Menu **Database & Anti-Theft** membuat backup PostgreSQL dan memindai file `.bac
 ## Penempatan AegisWeb
 
 Di instalasi ini AegisWeb berjalan sebagai container terpisah, pada Docker host dan network produksi yang sama dengan NPM/website agar bisa memantau container dan log. Jangan gabungkan AegisWeb ke dalam container website. Untuk keamanan lebih tinggi, jalankan AegisWeb di host administrasi terpisah dan hubungkan ke server melalui SSH dengan akun minimum yang diperlukan. Akses Docker socket dari container memberi kendali luas atas Docker host.
+# WebSkill
