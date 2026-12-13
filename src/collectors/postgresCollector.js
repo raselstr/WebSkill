@@ -18,6 +18,19 @@ import { upsertAlert } from '../services/threatAnalyzer.js';
 const execFileAsync = promisify(execFile);
 const { Client } = pg;
 
+function isLoopbackHbaRule(rule) {
+  const address = String(rule?.address || '').toLowerCase();
+  const netmask = String(rule?.netmask || '').toLowerCase();
+  return address === 'localhost' ||
+    address === '::1' && (!netmask || netmask === 'ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff') ||
+    address === '127.0.0.1' && (!netmask || netmask === '255.255.255.255') ||
+    address === '127.0.0.0' && netmask === '255.0.0.0';
+}
+
+function isReplicationOnlyHbaRule(rule) {
+  return Array.isArray(rule?.database) && rule.database.length === 1 && rule.database[0] === 'replication';
+}
+
 function resolveDbPassword(target, config) {
   if (target.password_enc) {
     return decryptSecret(target.password_enc, config.masterKey);
@@ -164,24 +177,44 @@ export function analyzePgExfiltrationIndicators({
     }
   }
 
-  // Detect weak pg_hba rules (trust auth on non-local networks)
+  // Trust on public/non-loopback ranges is critical. Loopback trust is scoped
+  // to the database container's own network namespace and must not be reported
+  // as a remote passwordless login. Keep it visible at a lower severity.
   for (const rule of hbaRules) {
     if (rule.auth_method === 'trust' && rule.type !== 'local') {
+      const loopbackOnly = isLoopbackHbaRule(rule);
+      const replicationOnly = isReplicationOnlyHbaRule(rule);
+      const severity = loopbackOnly ? (replicationOnly ? 'low' : 'medium') : 'critical';
+      const scope = loopbackOnly
+        ? replicationOnly ? 'khusus replikasi pada loopback' : 'hanya loopback PostgreSQL'
+        : `alamat ${rule.address || 'tidak diketahui'}`;
       alerts.push({
         dedupeKey: `pg:${target.id}:hba_trust:${rule.line_number}`,
         source: 'postgres',
         assetType: 'database',
         assetName: target.name,
-        severity: 'critical',
+        severity,
         category: 'db_theft',
-        title: `pg_hba.conf Mengizinkan Auth "trust" Tanpa Password (${rule.type})`,
-        summary: `Aturan pg_hba baris ${rule.line_number} (${rule.address}) memakai metode 'trust', memungkinkan login database tanpa password!`,
+        title: loopbackOnly
+          ? `Auth "trust" pada ${scope}`
+          : `pg_hba.conf Mengizinkan Auth "trust" dari ${rule.address || 'jaringan non-lokal'}`,
+        summary: loopbackOnly
+          ? `Baris ${rule.line_number} memakai trust untuk ${scope}. Aturan ${rule.database?.join(', ') || 'database'} hanya cocok dari namespace jaringan PostgreSQL sendiri; ini bukan akses dari internet.`
+          : `Baris ${rule.line_number} memakai trust untuk ${rule.database?.join(', ') || 'database'} dari ${rule.address || 'jaringan non-lokal'}. Klien yang cocok dapat masuk tanpa password.`,
         technicalEvidence: rule,
-        impactDescription: 'Siapa pun yang dapat menjangkau jaringan container/host dapat masuk sebagai superuser tanpa kata sandi.',
-        manualSteps: [
-          'Ubah metode autentikasi di `pg_hba.conf` dari `trust` menjadi `scram-sha-256`.',
-          'Reload konfigurasi PostgreSQL: `SELECT pg_reload_conf();`.',
-        ],
+        impactDescription: loopbackOnly
+          ? 'Aturan ini tidak menerima koneksi dari alamat jaringan luar. Risikonya terbatas pada proses yang sudah berjalan di namespace container PostgreSQL.'
+          : 'Klien dari rentang alamat ini dapat mencoba login sebagai role PostgreSQL tanpa password; dampak bergantung pada hak akses role yang diminta.',
+        manualSteps: loopbackOnly
+          ? [
+              'Tidak perlu membuka akses jaringan untuk aturan ini. Jika ingin menghapus trust lokal, pastikan semua proses lokal memakai password sebelum menggantinya dengan `scram-sha-256`.',
+              'Pertahankan aturan `host all all all scram-sha-256` yang membatasi koneksi non-loopback dengan password.',
+            ]
+          : [
+              'Ganti `trust` dengan `scram-sha-256` dan batasi alamat ke CIDR aplikasi yang memang memerlukan koneksi.',
+              'Pastikan setiap role aplikasi memiliki password SCRAM dan kliennya mendukung SCRAM sebelum reload.',
+              'Validasi `pg_hba_file_rules`, lalu reload PostgreSQL dengan `SELECT pg_reload_conf();`.',
+            ],
         autoActions: [],
       });
     }
