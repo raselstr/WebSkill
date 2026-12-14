@@ -268,12 +268,19 @@ export async function renderAssetsView(root, ctx) {
     );
   });
 
-  async function launchBackupJob({ sourceIds, assetFilter, bundleMode }) {
+  const manualOverwriteCb = el('input', {
+    id: 'asset-overwrite-latest',
+    type: 'checkbox',
+    name: 'overwriteLatest',
+    checked: true,
+  });
+
+  async function launchBackupJob({ sourceIds, assetFilter, bundleMode, overwriteLatest = Boolean(manualOverwriteCb.checked) }) {
     submitBackupBtn.disabled = true;
     try {
       const res = await apiFetch('/api/asset-backups', {
         method: 'POST',
-        body: { sourceIds, assetFilter, bundleMode },
+        body: { sourceIds, assetFilter, bundleMode, overwriteLatest },
       });
       updateProgressUi(res.job);
       startJobPolling(res.job.id);
@@ -301,12 +308,13 @@ export async function renderAssetsView(root, ctx) {
         }
         const assetFilter = String(fd.get('assetFilter') || 'all');
         const bundleMode = String(fd.get('bundleMode') || 'combined');
+        const overwriteLatest = fd.get('overwriteLatest') === 'on';
         const hasLarge = sources.some((s) => selectedIds.includes(s.id) && s.largeDataset);
         if (hasLarge) {
           const ok = await ctx.confirmAction('Anda menyertakan dataset besar (> 2 GB, seperti Nextcloud). Proses ZIP dapat memakan waktu dan ruang disk besar. Lanjutkan?');
           if (!ok) return;
         }
-        await launchBackupJob({ sourceIds: selectedIds, assetFilter, bundleMode });
+        await launchBackupJob({ sourceIds: selectedIds, assetFilter, bundleMode, overwriteLatest });
       },
     },
     el('h2', { id: 'asset-backup-heading', text: 'Buat Backup ZIP Aset Website' }),
@@ -362,6 +370,12 @@ export async function renderAssetsView(root, ctx) {
       { className: 'option-fieldset' },
       el('legend', { text: '3. Format Paket Arsip ZIP' }),
       el('div', { className: 'radio-group' }, bundleRadios)
+    ),
+    el(
+      'div',
+      { className: 'radio-choice' },
+      manualOverwriteCb,
+      el('label', { for: 'asset-overwrite-latest', text: 'Hanya simpan backup terakhir (timpa file ZIP lama setelah arsip baru terverifikasi)' })
     ),
     selectionSummary,
     el('div', { className: 'btn-row' }, submitBackupBtn)
@@ -530,6 +544,40 @@ export async function renderAssetsView(root, ctx) {
   });
 
   // Automated Schedule Form
+  const configuredSchedIds = Array.isArray(schedule?.sourceIds) ? schedule.sourceIds.filter(Boolean) : [];
+  const schedCheckboxes = [];
+  const schedSourceCards = sources.map((src) => {
+    const cbId = `sched-src-${src.id}`;
+    const isChecked = configuredSchedIds.length > 0
+      ? configuredSchedIds.includes(src.id)
+      : Boolean(schedule?.includeLarge) || !src.largeDataset;
+    const cb = el('input', {
+      type: 'checkbox',
+      id: cbId,
+      name: 'schedSourceIds',
+      value: src.id,
+      checked: isChecked,
+    });
+    schedCheckboxes.push(cb);
+    return el(
+      'div',
+      { className: 'asset-choice-card' },
+      cb,
+      el(
+        'label',
+        { for: cbId, className: 'asset-choice-label' },
+        el(
+          'span',
+          { className: 'asset-choice-title' },
+          src.label,
+          src.largeDataset ? el('span', { className: 'badge warn', text: 'Dataset Besar' }) : null
+        ),
+        el('span', { className: 'hint mono', text: src.domain || src.sourcePathDisplay }),
+        el('span', { className: 'hint', text: `${Number(src.stats?.totalFiles || 0).toLocaleString('id-ID')} file • ${formatBytes(src.stats?.totalBytes || 0)}` })
+      )
+    );
+  });
+
   const scheduleForm = el(
     'form',
     {
@@ -538,14 +586,24 @@ export async function renderAssetsView(root, ctx) {
       onSubmit: async (e) => {
         e.preventDefault();
         const fd = new FormData(e.currentTarget);
+        const enabled = fd.get('enabled') === 'on';
+        const selectedSchedIds = fd.getAll('schedSourceIds').map((x) => String(x));
+        if (enabled && selectedSchedIds.length === 0) {
+          ctx.showToast('Pilih minimal satu website untuk backup ZIP terjadwal.', 'warn');
+          schedCheckboxes[0]?.focus();
+          return;
+        }
         try {
           await apiFetch('/api/asset-backups/schedule', {
             method: 'PUT',
             body: {
-              enabled: fd.get('enabled') === 'on',
+              enabled,
               intervalHours: Number(fd.get('intervalHours') || 24),
               assetFilter: String(fd.get('assetFilter') || 'all'),
-              retentionCount: Number(fd.get('retentionCount') || 7),
+              bundleMode: String(fd.get('bundleMode') || 'combined'),
+              sourceIds: selectedSchedIds,
+              overwriteLatest: fd.get('overwriteLatest') === 'on',
+              retentionCount: Number(fd.get('retentionCount') || 1),
               includeLarge: fd.get('includeLarge') === 'on',
               mirrorSubdir: String(fd.get('mirrorSubdir') || '').trim(),
             },
@@ -558,7 +616,44 @@ export async function renderAssetsView(root, ctx) {
       },
     },
     el('div', { className: 'card-header' }, el('h2', { id: 'asset-sched-heading', text: 'Jadwal Backup ZIP Otomatis & Retensi' }), statusBadge(schedule?.enabled ? 'active' : 'pending')),
-    el('p', { className: 'muted', text: `Eksekusi otomatis terakhir: ${schedule?.lastRunAt ? formatTime(schedule.lastRunAt) : 'Belum pernah berjalan'}.` }),
+    el('p', { className: 'muted', text: `Eksekusi otomatis terakhir: ${schedule?.lastRunAt ? formatTime(schedule.lastRunAt) : 'Belum pernah berjalan'}. Pilih website tertentu saja (misalnya hanya Perjadin, TKDD, dan Portal) atau pilih semua.` }),
+    el(
+      'fieldset',
+      { className: 'option-fieldset' },
+      el('legend', { text: 'Website yang Masuk Jadwal Otomatis' }),
+      el(
+        'div',
+        { className: 'btn-row' },
+        el('button', {
+          type: 'button',
+          className: 'btn-secondary btn-sm',
+          text: 'Semua Web App (< 2 GB)',
+          onClick: () => {
+            const largeSet = new Set(sources.filter((s) => s.largeDataset).map((s) => s.id));
+            for (const cb of schedCheckboxes) cb.checked = !largeSet.has(cb.value);
+          },
+        }),
+        el('button', {
+          type: 'button',
+          className: 'btn-secondary btn-sm',
+          text: 'Pilih Semua',
+          onClick: () => {
+            for (const cb of schedCheckboxes) cb.checked = true;
+          },
+        }),
+        el('button', {
+          type: 'button',
+          className: 'btn-secondary btn-sm',
+          text: 'Kosongkan',
+          onClick: () => {
+            for (const cb of schedCheckboxes) cb.checked = false;
+          },
+        })
+      ),
+      sources.length
+        ? el('div', { className: 'asset-source-grid' }, schedSourceCards)
+        : el('p', { className: 'muted', text: 'Belum ada sumber aset website terdeteksi.' })
+    ),
     el(
       'div',
       { className: 'form-grid' },
@@ -575,14 +670,26 @@ export async function renderAssetsView(root, ctx) {
           el('option', { value: 'photos', text: 'Khusus Foto & Gambar', selected: schedule?.assetFilter === 'photos' })
         )
       ),
-      el('div', { className: 'field' }, el('label', { for: 'sched-retention', text: 'Simpan Maksimal (Arsip Terakhir)' }), el('input', { id: 'sched-retention', name: 'retentionCount', type: 'number', min: '1', max: '60', value: String(schedule?.retentionCount || 7), required: true })),
-      el('div', { className: 'field' }, el('label', { for: 'sched-mirror', text: 'Subfolder Mirror di BACKUP_ROOT (opsional)' }), el('input', { id: 'sched-mirror', name: 'mirrorSubdir', type: 'text', value: schedule?.mirrorSubdir || '', autocomplete: 'off', autocorrect: 'off', spellcheck: 'false' }))
+      el(
+        'div',
+        { className: 'field' },
+        el('label', { for: 'sched-bundle', text: 'Format Paket ZIP' }),
+        el(
+          'select',
+          { id: 'sched-bundle', name: 'bundleMode' },
+          el('option', { value: 'combined', text: '1 File ZIP Gabungan', selected: (schedule?.bundleMode || 'combined') === 'combined' }),
+          el('option', { value: 'separate', text: '1 File ZIP Terpisah per Website', selected: schedule?.bundleMode === 'separate' })
+        )
+      ),
+      el('div', { className: 'field' }, el('label', { for: 'sched-retention', text: 'Simpan Maksimal (jika mode timpa dimatikan)' }), el('input', { id: 'sched-retention', name: 'retentionCount', type: 'number', min: '1', max: '60', value: String(schedule?.overwriteLatest !== false ? 1 : (schedule?.retentionCount || 7)), required: true })),
+      el('div', { className: 'field' }, el('label', { for: 'sched-mirror', text: 'Subfolder Mirror Tambahan (opsional)' }), el('input', { id: 'sched-mirror', name: 'mirrorSubdir', type: 'text', value: schedule?.mirrorSubdir || '', autocomplete: 'off', autocorrect: 'off', spellcheck: 'false' }))
     ),
     el(
       'div',
       { className: 'radio-group' },
       el('div', { className: 'radio-choice' }, el('input', { id: 'sched-enabled', type: 'checkbox', name: 'enabled', checked: Boolean(schedule?.enabled) }), el('label', { for: 'sched-enabled', text: 'Aktifkan backup ZIP terjadwal otomatis' })),
-      el('div', { className: 'radio-choice' }, el('input', { id: 'sched-include-large', type: 'checkbox', name: 'includeLarge', checked: Boolean(schedule?.includeLarge) }), el('label', { for: 'sched-include-large', text: 'Sertakan dataset besar (> 2 GB)' }))
+      el('div', { className: 'radio-choice' }, el('input', { id: 'sched-overwrite-latest', type: 'checkbox', name: 'overwriteLatest', checked: schedule?.overwriteLatest !== false }), el('label', { for: 'sched-overwrite-latest', text: 'Hanya simpan backup terakhir (timpa file lama)' })),
+      el('div', { className: 'radio-choice' }, el('input', { id: 'sched-include-large', type: 'checkbox', name: 'includeLarge', checked: Boolean(schedule?.includeLarge) }), el('label', { for: 'sched-include-large', text: 'Sertakan dataset besar (> 2 GB) saat semua dipilih' }))
     ),
     isAdmin
       ? el('div', { className: 'btn-row' }, el('button', { type: 'submit', className: 'btn-primary', text: 'Simpan Jadwal Otomatis' }))
@@ -594,16 +701,16 @@ export async function renderAssetsView(root, ctx) {
     'section',
     { className: 'card' },
     el('h2', { text: 'Sinkronisasi Real-Time & Pencegahan Server Down (Off-Server)' }),
-    el('p', { className: 'muted', text: 'Menyimpan file ZIP hanya di disk server yang sama belum melindungi data bila server mati total atau disk utama rusak. Gunakan sinkronisasi real-time/berkala ke disk kedua atau server/NAS/cloud lain:' }),
+    el('p', { className: 'muted', text: 'Arsip ZIP aset tersimpan di /data/asset-backups (disk kedua) dan dump database di /home/serverbkad/srv/backups. Untuk mencegah kehilangan data bila server mati total, sinkronkan kedua folder tersebut ke NAS/PC kantor atau cloud:' }),
     el('pre', {}, el('code', {
       text: [
-        '# 1. Sinkronisasi Real-Time (event-driven) via lsyncd / inotifywait + rsync ke server cadangan/NAS:',
-        'inotifywait -m -r -e close_write,moved_to,delete /home/serverbkad/srv/backups/ | while read -r dir ev file; do',
-        '  rsync -az --delete /home/serverbkad/srv/backups/ backupuser@192.168.66.XX:/mnt/backup-bkad/',
+        '# 1. Sinkronisasi Real-Time (event-driven) via inotifywait + rsync ke server cadangan/NAS:',
+        'inotifywait -m -r -e close_write,moved_to,delete /data/asset-backups/ /home/serverbkad/srv/backups/ | while read -r dir ev file; do',
+        '  rsync -azR /data/asset-backups/ /home/serverbkad/srv/backups/ backupuser@192.168.66.XX:/mnt/backup-bkad/',
         'done',
         '',
         '# 2. Sinkronisasi terenkripsi ke Cloud Object Storage (R2 / S3 / Google Drive) tiap 5 menit via rclone:',
-        '*/5 * * * * rclone sync /home/serverbkad/srv/backups/ remote-bkad:bkad-backups/ --fast-list',
+        '*/5 * * * * rclone sync /data/asset-backups/ remote-bkad:bkad-assets/ --fast-list && rclone sync /home/serverbkad/srv/backups/ remote-bkad:bkad-db/ --fast-list',
       ].join('\n'),
     }))
   );

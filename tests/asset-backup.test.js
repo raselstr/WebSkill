@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { Readable } from 'node:stream';
 import { createStreamingZipWriter, readZipCentralDirectory } from '../src/services/zipBuilder.js';
 import { parseTarStream } from '../src/services/tarReader.js';
-import { shouldIncludeRelativePath, classifyAssetFile } from '../src/services/assetBackupService.js';
+import { shouldIncludeRelativePath, classifyAssetFile, runScheduledAssetBackupIfDue } from '../src/services/assetBackupService.js';
 import { createAppServer } from '../src/server.js';
 import { createTestConfig, hasTestDatabase } from './testDb.js';
 
@@ -204,16 +204,54 @@ test('Asset backup API E2E: discover, create combined/filtered ZIP, contents, do
     assert.equal(copyRes.status, 200);
     assert.ok(fs.existsSync(path.join(backupRoot, 'mirror', 'salinan.zip')));
 
-    // 7. Save schedule (requires step-up)
+    // 7. Save schedule with explicit sourceIds + overwriteLatest and verify old archives are replaced
     const schedRes = await fetch(`${baseUrl}/api/asset-backups/schedule`, {
       method: 'PUT',
       headers: { Cookie: cookie, 'X-CSRF-Token': csrfToken, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ enabled: true, intervalHours: 12, assetFilter: 'documents', retentionCount: 5, confirmPassword: adminPassword }),
+      body: JSON.stringify({
+        enabled: true,
+        intervalHours: 12,
+        assetFilter: 'documents',
+        bundleMode: 'combined',
+        sourceIds: ['perjadin-media'],
+        overwriteLatest: true,
+        retentionCount: 1,
+        confirmPassword: adminPassword,
+      }),
     });
     assert.equal(schedRes.status, 200);
+    const schedJson = await schedRes.json();
+    assert.deepEqual(schedJson.schedule.sourceIds, ['perjadin-media']);
+    assert.equal(schedJson.schedule.overwriteLatest, true);
+    assert.equal(schedJson.schedule.retentionCount, 1);
 
-    // 8. Delete archive (requires step-up)
-    const delRes = await fetch(`${baseUrl}/api/asset-backups/${createdId}`, {
+    const schedRun = await runScheduledAssetBackupIfDue(app.db, app.config);
+    assert.equal(schedRun.ran, true);
+    assert.equal(schedRun.status, 'completed');
+    assert.ok(schedRun.archive.archiveName.endsWith('-latest.zip'));
+
+    // Older manual archive (#createdId) must have been overwritten/cleaned up, leaving only the latest archive!
+    const afterOverwriteList = await (await fetch(`${baseUrl}/api/asset-backups`, { headers: { Cookie: cookie } })).json();
+    assert.equal(afterOverwriteList.backups.length, 1);
+    assert.equal(afterOverwriteList.backups[0].id, schedRun.archive.id);
+
+    // Run a second overwrite backup (updating lastRunAt to old timestamp) to confirm in-place overwrite works cleanly
+    await app.db.prepare('UPDATE app_settings SET value_json = ? WHERE key = ?')
+      .run(JSON.stringify({ ...schedJson.schedule, lastRunAt: '2020-01-01T00:00:00.000Z' }), 'asset_backup_schedule');
+    const schedRun2 = await runScheduledAssetBackupIfDue(app.db, app.config);
+    assert.equal(schedRun2.ran, true);
+    assert.equal(schedRun2.status, 'completed');
+    const afterSecondRun = await (await fetch(`${baseUrl}/api/asset-backups`, { headers: { Cookie: cookie } })).json();
+    assert.equal(afterSecondRun.backups.length, 1);
+    assert.equal(afterSecondRun.backups[0].archive_name, schedRun.archive.archiveName);
+
+    const schedContents = await (await fetch(`${baseUrl}/api/asset-backups/${schedRun2.archive.id}/contents`, { headers: { Cookie: cookie } })).json();
+    const schedNames = schedContents.entries.map((e) => e.name);
+    assert.ok(schedNames.some((n) => n.includes('laporan_2026.pdf')));
+    assert.equal(schedNames.some((n) => n.includes('kegiatan.jpg')), false);
+
+    // 8. Delete remaining latest archive (requires step-up)
+    const delRes = await fetch(`${baseUrl}/api/asset-backups/${schedRun2.archive.id}`, {
       method: 'DELETE',
       headers: { Cookie: cookie, 'X-CSRF-Token': csrfToken, 'Content-Type': 'application/json' },
       body: JSON.stringify({ confirmPassword: adminPassword }),

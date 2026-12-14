@@ -480,8 +480,11 @@ export async function initDatabase(config, { seedDefaults = true } = {}) {
     enabled: false,
     intervalHours: 24,
     assetFilter: 'all',
+    bundleMode: 'combined',
+    sourceIds: [],
     includeLarge: false,
-    retentionCount: 7,
+    overwriteLatest: true,
+    retentionCount: 1,
     mirrorSubdir: '',
     lastRunAt: null,
   }), now);

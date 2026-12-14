@@ -571,32 +571,18 @@ async function buildSingleZipArchive({
   scope,
   actorUsername,
   archiveStem,
+  overwriteLatest = false,
   onProgress,
 }) {
   const assetsDir = getAssetsBackupDir(config);
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const safeStem = makeFolderName(archiveStem || 'website-assets');
   const filterSuffix = assetFilter === 'all' ? 'all' : assetFilter;
-  const archiveName = `${safeStem}-${filterSuffix}-${stamp}.zip`;
+  const archiveName = overwriteLatest
+    ? `${safeStem}-${filterSuffix}-latest.zip`
+    : `${safeStem}-${filterSuffix}-${stamp}.zip`;
   const finalPath = path.join(assetsDir, archiveName);
   const tempPath = `${finalPath}.tmp-${crypto.randomBytes(4).toString('hex')}`;
-  const now = new Date().toISOString();
-
-  const rowRes = await db.prepare(`
-    INSERT INTO asset_backups (
-      archive_name, scope, asset_filter, sources_json, file_path,
-      file_count, size_bytes, sha256_hash, status, error_text, created_by, created_at
-    ) VALUES (?, ?, ?, ?, ?, 0, 0, '', 'running', '', ?, ?)
-  `).run(
-    archiveName,
-    scope,
-    assetFilter,
-    JSON.stringify(selectedSources.map((s) => ({ id: s.id, label: s.label, domain: s.domain }))),
-    finalPath,
-    actorUsername,
-    now
-  );
-  const backupId = Number(rowRes.lastInsertRowid);
 
   const zip = createStreamingZipWriter(tempPath);
   const manifestSources = [];
@@ -624,6 +610,7 @@ async function buildSingleZipArchive({
       createdBy: actorUsername,
       scope,
       assetFilter,
+      overwriteLatest,
       totalFiles,
       sources: manifestSources,
     };
@@ -634,23 +621,52 @@ async function buildSingleZipArchive({
     });
 
     await zip.finalize();
+    const stat = fs.statSync(tempPath);
+    const sha256 = await computeFileSha256(tempPath);
+    const cdCheck = await readZipCentralDirectory(tempPath, 10);
+    const status = cdCheck.valid ? 'verified' : 'corrupted';
+    const now = new Date().toISOString();
+    const verifiedAt = cdCheck.valid ? now : null;
+
+    // Atomic POSIX replace keeps the prior archive untouched if building or hashing fails
     fs.renameSync(tempPath, finalPath);
     fs.chmodSync(finalPath, 0o600);
 
-    const stat = fs.statSync(finalPath);
-    const sha256 = await computeFileSha256(finalPath);
-    const cdCheck = await readZipCentralDirectory(finalPath, 10);
-    const status = cdCheck.valid ? 'verified' : 'corrupted';
-    const verifiedAt = cdCheck.valid ? new Date().toISOString() : null;
-
-    await db.prepare(`
-      UPDATE asset_backups
-      SET sources_json = ?, file_count = ?, size_bytes = ?, sha256_hash = ?, status = ?, verified_at = ?
-      WHERE id = ?
-    `).run(JSON.stringify(manifestSources), totalFiles, stat.size, sha256, status, verifiedAt, backupId);
+    const rowRes = await db.prepare(`
+      INSERT INTO asset_backups (
+        archive_name, scope, asset_filter, sources_json, file_path,
+        file_count, size_bytes, sha256_hash, status, error_text, verified_at, created_by, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?)
+      ON CONFLICT (file_path) DO UPDATE SET
+        archive_name = excluded.archive_name,
+        scope = excluded.scope,
+        asset_filter = excluded.asset_filter,
+        sources_json = excluded.sources_json,
+        file_count = excluded.file_count,
+        size_bytes = excluded.size_bytes,
+        sha256_hash = excluded.sha256_hash,
+        status = excluded.status,
+        error_text = '',
+        verified_at = excluded.verified_at,
+        created_by = excluded.created_by,
+        created_at = excluded.created_at
+    `).run(
+      archiveName,
+      scope,
+      assetFilter,
+      JSON.stringify(manifestSources),
+      finalPath,
+      totalFiles,
+      stat.size,
+      sha256,
+      status,
+      verifiedAt,
+      actorUsername,
+      now
+    );
 
     return {
-      id: backupId,
+      id: Number(rowRes.lastInsertRowid),
       archiveName,
       filePath: finalPath,
       fileCount: totalFiles,
@@ -662,10 +678,26 @@ async function buildSingleZipArchive({
     };
   } catch (err) {
     await zip.abort();
-    await db.prepare(`UPDATE asset_backups SET status = 'failed', error_text = ? WHERE id = ?`)
-      .run(String(err.message || 'Backup ZIP gagal').slice(0, 400), backupId);
     throw err;
   }
+}
+
+async function cleanupPreviousArchivesExcept(db, config, keepIds, { createdByOnly = null } = {}) {
+  const keepSet = new Set(keepIds.map((id) => Number(id)));
+  const rows = createdByOnly
+    ? await db.prepare('SELECT * FROM asset_backups WHERE created_by = ? ORDER BY id DESC').all(createdByOnly)
+    : await db.prepare('SELECT * FROM asset_backups ORDER BY id DESC').all();
+  let removed = 0;
+  for (const row of rows) {
+    if (keepSet.has(Number(row.id))) continue;
+    try {
+      await deleteAssetBackup(db, config, row.id);
+      removed += 1;
+    } catch {
+      // ignore missing/locked file
+    }
+  }
+  return removed;
 }
 
 export async function startAssetBackupJob({
@@ -674,6 +706,7 @@ export async function startAssetBackupJob({
   sourceIds,
   assetFilter = 'all',
   bundleMode = 'combined',
+  overwriteLatest = false,
   actorUsername = 'admin',
   actorUserId = null,
   actorRole = 'admin',
@@ -719,6 +752,7 @@ export async function startAssetBackupJob({
     status: 'running',
     assetFilter,
     bundleMode,
+    overwriteLatest: Boolean(overwriteLatest),
     totalEstimatedFiles: estimatedFiles,
     totalEstimatedBytes: estimatedBytes,
     processedFiles: 0,
@@ -761,6 +795,7 @@ export async function startAssetBackupJob({
           scope: selectedSources.length === allSources.length ? 'all' : selectedSources.length === 1 ? 'single' : 'selected',
           actorUsername,
           archiveStem: stem,
+          overwriteLatest: Boolean(overwriteLatest),
           onProgress: updateProgress,
         });
         job.results.push(res);
@@ -774,10 +809,15 @@ export async function startAssetBackupJob({
             scope: 'single',
             actorUsername,
             archiveStem: src.folderName,
+            overwriteLatest: Boolean(overwriteLatest),
             onProgress: updateProgress,
           });
           job.results.push(res);
         }
+      }
+
+      if (overwriteLatest && job.results.length > 0) {
+        await cleanupPreviousArchivesExcept(db, config, job.results.map((r) => r.id));
       }
 
       job.status = 'completed';
@@ -795,6 +835,7 @@ export async function startAssetBackupJob({
         details: {
           assetFilter,
           bundleMode,
+          overwriteLatest: Boolean(overwriteLatest),
           archivesCount: job.results.length,
           totalBytes: job.results.reduce((s, r) => s + r.sizeBytes, 0),
           totalFiles: job.results.reduce((s, r) => s + r.fileCount, 0),
@@ -938,7 +979,7 @@ export async function getAssetBackupContents(db, config, backupId, maxEntries = 
   };
 }
 
-export async function copyOrMoveAssetBackup(db, config, backup, destinationName, move = false) {
+export async function copyOrMoveAssetBackup(db, config, backup, destinationName, move = false, { overwrite = false } = {}) {
   const source = resolveAssetBackupFile(backup.file_path, config);
   const name = String(destinationName || '').trim();
   const segments = name.split(/[\\/]/);
@@ -966,7 +1007,7 @@ export async function copyOrMoveAssetBackup(db, config, backup, destinationName,
   if (!fs.realpathSync(path.dirname(destination)).startsWith(`${baseRoot}${path.sep}`)) {
     throw new Error('Folder tujuan tidak valid');
   }
-  if (fs.existsSync(destination)) {
+  if (fs.existsSync(destination) && !overwrite) {
     throw new Error('File tujuan sudah ada; gunakan nama lain');
   }
 
@@ -975,7 +1016,9 @@ export async function copyOrMoveAssetBackup(db, config, backup, destinationName,
       fs.renameSync(source, destination);
     } catch (err) {
       if (err.code !== 'EXDEV') throw err;
-      fs.copyFileSync(source, destination, fs.constants.COPYFILE_EXCL);
+      const tmpDest = `${destination}.tmp-${crypto.randomBytes(4).toString('hex')}`;
+      fs.copyFileSync(source, tmpDest, fs.constants.COPYFILE_EXCL);
+      fs.renameSync(tmpDest, destination);
       fs.unlinkSync(source);
     }
     if (destination.startsWith(`${assetsRoot}${path.sep}`)) {
@@ -987,7 +1030,9 @@ export async function copyOrMoveAssetBackup(db, config, backup, destinationName,
     return { id: backup.id, filePath: destination, moved: true };
   }
 
-  fs.copyFileSync(source, destination, fs.constants.COPYFILE_EXCL);
+  const tmpDest = `${destination}.tmp-${crypto.randomBytes(4).toString('hex')}`;
+  fs.copyFileSync(source, tmpDest, fs.constants.COPYFILE_EXCL);
+  fs.renameSync(tmpDest, destination);
   return { id: backup.id, filePath: destination, moved: false };
 }
 
@@ -1004,15 +1049,21 @@ export async function deleteAssetBackup(db, config, backupId) {
 
 export async function getAssetBackupSchedule(db) {
   const row = await db.prepare('SELECT value_json FROM app_settings WHERE key = ?').get('asset_backup_schedule');
-  return parseSafeJson(row?.value_json, {
+  const parsed = parseSafeJson(row?.value_json, null);
+  return {
     enabled: false,
     intervalHours: 24,
     assetFilter: 'all',
+    bundleMode: 'combined',
+    sourceIds: [],
     includeLarge: false,
-    retentionCount: 7,
+    overwriteLatest: true,
+    retentionCount: 1,
     mirrorSubdir: '',
     lastRunAt: null,
-  });
+    ...(parsed || {}),
+    overwriteLatest: parsed?.overwriteLatest !== undefined ? Boolean(parsed.overwriteLatest) : true,
+  };
 }
 
 export async function saveAssetBackupSchedule(db, input) {
@@ -1020,8 +1071,17 @@ export async function saveAssetBackupSchedule(db, input) {
   const enabled = Boolean(input.enabled);
   const intervalHours = Math.min(168, Math.max(1, Number(input.intervalHours || 24)));
   const assetFilter = ['all', 'documents', 'photos'].includes(input.assetFilter) ? input.assetFilter : 'all';
+  const bundleMode = ['combined', 'separate'].includes(input.bundleMode) ? input.bundleMode : (current.bundleMode || 'combined');
   const includeLarge = Boolean(input.includeLarge);
-  const retentionCount = Math.min(60, Math.max(1, Number(input.retentionCount || 7)));
+  const overwriteLatest = input.overwriteLatest !== undefined ? Boolean(input.overwriteLatest) : Boolean(current.overwriteLatest ?? true);
+  const retentionCount = overwriteLatest ? 1 : Math.min(60, Math.max(1, Number(input.retentionCount || 7)));
+  let sourceIds = Array.isArray(current.sourceIds) ? current.sourceIds : [];
+  if (Array.isArray(input.sourceIds)) {
+    sourceIds = [...new Set(input.sourceIds.map((id) => String(id).trim()).filter((id) => /^[a-z0-9._-]+$/i.test(id)))];
+    if (enabled && sourceIds.length === 0) {
+      throw new Error('Pilih minimal satu website untuk backup ZIP terjadwal');
+    }
+  }
   const rawMirror = String(input.mirrorSubdir || '').trim();
   if (rawMirror) {
     const segments = rawMirror.split(/[\\/]/).filter(Boolean);
@@ -1034,7 +1094,10 @@ export async function saveAssetBackupSchedule(db, input) {
     enabled,
     intervalHours,
     assetFilter,
+    bundleMode,
+    sourceIds,
     includeLarge,
+    overwriteLatest,
     retentionCount,
     mirrorSubdir: rawMirror,
   };
@@ -1078,33 +1141,41 @@ export async function runScheduledAssetBackupIfDue(db, config) {
   scheduledBackupRunning = true;
   try {
     const allSources = await discoverAssetSources(db, config);
-    const chosen = allSources.filter((s) => schedule.includeLarge || !s.largeDataset);
+    const configuredIds = Array.isArray(schedule.sourceIds) ? schedule.sourceIds.filter(Boolean) : [];
+    const chosen = configuredIds.length > 0
+      ? allSources.filter((s) => configuredIds.includes(s.id))
+      : allSources.filter((s) => schedule.includeLarge || !s.largeDataset);
     if (chosen.length === 0) return { ran: false, reason: 'no_sources' };
 
+    const overwriteLatest = schedule.overwriteLatest !== false;
     const { job, completionPromise } = await startAssetBackupJob({
       db,
       config,
       sourceIds: chosen.map((s) => s.id),
       assetFilter: schedule.assetFilter || 'all',
-      bundleMode: 'combined',
+      bundleMode: schedule.bundleMode || 'combined',
+      overwriteLatest,
       actorUsername: 'scheduler',
       actorRole: 'admin',
       ipAddress: '127.0.0.1',
     });
     await completionPromise;
 
-    if (job.status === 'completed' && job.results[0]) {
-      const created = job.results[0];
+    if (job.status === 'completed' && job.results.length > 0) {
       if (schedule.mirrorSubdir) {
-        const destRel = path.posix.join(schedule.mirrorSubdir.replaceAll('\\', '/'), sanitizeZipEntryName(created.archiveName));
-        await copyOrMoveAssetBackup(db, config, { id: created.id, file_path: created.filePath }, destRel, false).catch(() => {});
+        for (const created of job.results) {
+          const destRel = path.posix.join(schedule.mirrorSubdir.replaceAll('\\', '/'), sanitizeZipEntryName(created.archiveName));
+          await copyOrMoveAssetBackup(db, config, { id: created.id, file_path: created.filePath }, destRel, false, { overwrite: overwriteLatest }).catch(() => {});
+        }
       }
-      await applyAssetBackupRetention(db, config, Number(schedule.retentionCount || 7));
+      if (!overwriteLatest) {
+        await applyAssetBackupRetention(db, config, Number(schedule.retentionCount || 7));
+      }
       const nextSchedule = { ...schedule, lastRunAt: new Date().toISOString() };
       await db.prepare('UPDATE app_settings SET value_json = ?, updated_at = ? WHERE key = ?')
         .run(JSON.stringify(nextSchedule), nextSchedule.lastRunAt, 'asset_backup_schedule');
     }
-    return { ran: true, status: job.status, archive: job.results[0] || null };
+    return { ran: true, status: job.status, archive: job.results[0] || null, archives: job.results };
   } finally {
     scheduledBackupRunning = false;
   }

@@ -61,6 +61,7 @@ export async function handleAssetBackupRoutes(req, res, url, ctx) {
     const sourceIds = Array.isArray(body.sourceIds) ? body.sourceIds : [];
     const assetFilter = String(body.assetFilter || 'all').trim();
     const bundleMode = String(body.bundleMode || 'combined').trim();
+    const overwriteLatest = Boolean(body.overwriteLatest);
 
     try {
       const { job, completionPromise } = await startAssetBackupJob({
@@ -69,6 +70,7 @@ export async function handleAssetBackupRoutes(req, res, url, ctx) {
         sourceIds,
         assetFilter,
         bundleMode,
+        overwriteLatest,
         actorUsername: ctx.auth.username,
         actorUserId: ctx.auth.userId,
         actorRole: ctx.auth.role,
