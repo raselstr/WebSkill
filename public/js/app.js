@@ -4,6 +4,7 @@ import { renderOverviewView } from './views/overviewView.js';
 import { renderWebsitesView } from './views/websitesView.js';
 import { renderSecurityView } from './views/securityView.js';
 import { renderDatabaseView } from './views/databaseView.js';
+import { renderAssetsView } from './views/assetsView.js';
 import { renderInfraView } from './views/infraView.js';
 import { renderPlaybooksView } from './views/playbooksView.js';
 import { renderSettingsView } from './views/settingsView.js';
@@ -15,6 +16,7 @@ const VIEW_META = {
   websites: { title: 'Website & Nginx/NPM', subtitle: 'Kelola seluruh website, pantau uptime, SSL, HTTP error, dan hardening Nginx Proxy Manager.', render: renderWebsitesView },
   security: { title: 'Ancaman & Serangan', subtitle: 'Deteksi SQLi, XSS, pemindai .env, brute-force, serta panduan manual & blokir otomatis.', render: renderSecurityView },
   database: { title: 'Database & Anti-Theft', subtitle: 'Pantau pencurian/eksfiltrasi PostgreSQL & Redis, aktifitas query, role, SQL inspector, dan backup terverifikasi.', render: renderDatabaseView },
+  assets: { title: 'Backup Aset & Foto (.zip)', subtitle: 'Buat, verifikasi, dan unduh arsip ZIP file PDF, dokumen, serta foto dari seluruh website sekaligus atau per aplikasi.', render: renderAssetsView },
   infra: { title: 'Docker, npm & Server', subtitle: 'Kontrol container Docker, audit dependensi Node.js/npm & Django, serta metrik firewall/SSH host.', render: renderInfraView },
   playbooks: { title: 'Otomatisasi & Playbook', subtitle: 'Atur aturan mitigasi otomatis, mode dry-run, allowlist IP aman, dan riwayat eksekusi.', render: renderPlaybooksView },
   settings: { title: 'Node, 2FA & Audit Log', subtitle: 'Konfigurasi server node lokal/SSH, pengguna RBAC, TOTP 2FA, tema, dan verifikasi audit log.', render: renderSettingsView },

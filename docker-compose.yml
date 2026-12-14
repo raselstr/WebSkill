@@ -41,6 +41,7 @@ services:
       GEOIP_CITY_DB_PATH: "/app/data/dbip-city-lite.mmdb"
       NPM_DATA_DIR: "/srv/docker/infra/npm/data"
       BACKUP_ROOT: "/srv/backups"
+      ASSET_BACKUP_ROOT: "/srv/asset-backups"
       APPS_SCAN_ROOT: "/srv/docker/apps"
       PG_DEFAULT_HOST: "postgres"
       REDIS_DEFAULT_HOST: "redis"
@@ -52,6 +53,7 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
       - ../../infra/npm/data:/srv/docker/infra/npm/data
       - ../../../backups:/srv/backups
+      - ${ASSET_BACKUP_HOST_DIR:-./data/backups/assets}:/srv/asset-backups
       - ..:/srv/docker/apps:ro
     networks:
       - production_network

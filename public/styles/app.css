@@ -401,6 +401,7 @@ button, .btn-primary, .btn-secondary, .btn-danger, .btn-danger-outline {
   gap: 0.4rem;
   font-weight: 500;
   border: 1px solid transparent;
+  text-decoration: none;
 }
 
 .btn-primary {
@@ -757,6 +758,138 @@ dialog h1 {
   padding-inline-start: 1.35rem;
   display: grid;
   gap: 0.45rem;
+}
+
+/* Asset Backup Form Controls & Progress */
+.option-fieldset {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 0.9rem 1rem;
+  margin: 0;
+  display: grid;
+  gap: 0.7rem;
+}
+
+.option-fieldset legend {
+  padding-inline: 0.45rem;
+  font-weight: 700;
+  font-size: 0.92rem;
+}
+
+.asset-source-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 0.65rem;
+}
+
+.asset-choice-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.65rem;
+  padding: 0.7rem 0.85rem;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+}
+
+.asset-choice-card input[type="checkbox"],
+.radio-choice input[type="radio"] {
+  inline-size: 20px;
+  block-size: 20px;
+  margin-block-start: 0.15rem;
+  flex-shrink: 0;
+  accent-color: var(--accent);
+}
+
+.asset-choice-label {
+  display: grid;
+  gap: 0.2rem;
+  cursor: pointer;
+  flex: 1;
+  min-inline-size: 0;
+}
+
+.asset-choice-title {
+  font-weight: 600;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.radio-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 1.25rem;
+}
+
+.radio-choice {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-block-size: 44px;
+  cursor: pointer;
+}
+
+.progress-card {
+  display: grid;
+  gap: 0.55rem;
+}
+
+.asset-progress {
+  appearance: none;
+  border: 0 solid;
+  overflow: clip;
+  container-type: inline-size;
+  inline-size: 100%;
+  block-size: 0.85rem;
+  --progress-bar-radius: 1e5px;
+  --progress-bar-indeterminate-size: 30%;
+  --progress-bar-indeterminate-animation-duration: 1.5s;
+  border-radius: var(--progress-bar-radius);
+  background: var(--surface-alt);
+  box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.12);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .asset-progress {
+    --progress-bar-indeterminate-animation-duration: 10s;
+  }
+}
+
+.asset-progress:indeterminate {
+  --progress-bar-animation: asset-progress-indeterminate var(--progress-bar-indeterminate-animation-duration) infinite linear;
+}
+
+.asset-progress:dir(rtl):indeterminate {
+  --progress-bar-animation: asset-progress-indeterminate var(--progress-bar-indeterminate-animation-duration) infinite linear reverse;
+}
+
+.asset-progress::-webkit-progress-bar {
+  background: transparent;
+}
+
+.asset-progress::-webkit-progress-value {
+  background: var(--accent);
+  border-radius: var(--progress-bar-radius);
+  transition: inline-size 0.3s;
+  animation: var(--progress-bar-animation, revert-rule);
+}
+
+.asset-progress::-moz-progress-bar {
+  background: var(--accent);
+  border-radius: var(--progress-bar-radius);
+  transition: inline-size 0.3s;
+  animation: var(--progress-bar-animation, revert-rule);
+}
+
+@keyframes asset-progress-indeterminate {
+  from, to {
+    inline-size: var(--progress-bar-indeterminate-size);
+    margin-right: auto;
+  }
+  from { translate: -100%; }
+  to { translate: 100cqi; }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -70,6 +70,10 @@ export function createConfig(overrides = {}) {
     !fs.existsSync(configuredBackupRoot) && fs.existsSync(hostBackupsRoot)
     ? hostBackupsRoot
     : configuredBackupRoot;
+  const rawAssetBackupRoot = overrides.assetBackupRoot || (overrides.backupRoot ? '' : (process.env.ASSET_BACKUP_ROOT || ''));
+  const assetBackupRoot = rawAssetBackupRoot
+    ? resolvePath(rawAssetBackupRoot, './data/backups/assets')
+    : path.join(backupRoot, 'assets');
 
   return {
     port: Number(overrides.port ?? process.env.PORT ?? 8443),
@@ -91,6 +95,7 @@ export function createConfig(overrides = {}) {
     nginxLogDir: overrides.nginxLogDir || process.env.NGINX_LOG_DIR || '/var/log/nginx',
     nginxConfDir: overrides.nginxConfDir || process.env.NGINX_CONF_DIR || '/etc/nginx',
     backupRoot,
+    assetBackupRoot,
     appsScanRoot: overrides.appsScanRoot || process.env.APPS_SCAN_ROOT || '/srv/docker/apps',
     pgDefaultHost: process.env.PG_DEFAULT_HOST || 'postgres',
     pgDefaultPort: Number(process.env.PG_DEFAULT_PORT || 5432),
@@ -105,5 +110,7 @@ export function createConfig(overrides = {}) {
     dbGuardIntervalSec: Math.max(10, Number(overrides.dbGuardIntervalSec ?? process.env.DB_GUARD_INTERVAL_SEC ?? 25)),
     autoRemediateEnabled: String(overrides.autoRemediateEnabled ?? process.env.AUTO_REMEDIATE_ENABLED ?? 'false').toLowerCase() === 'true',
     disableBackgroundLoop: Boolean(overrides.disableBackgroundLoop),
+    disableDockerAssetDiscovery: Boolean(overrides.disableDockerAssetDiscovery),
+    customAssetSources: Array.isArray(overrides.customAssetSources) ? overrides.customAssetSources : null,
   };
 }

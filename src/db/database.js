@@ -400,6 +400,24 @@ export async function initDatabase(config, { seedDefaults = true } = {}) {
       created_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS asset_backups (
+      id SERIAL PRIMARY KEY,
+      archive_name TEXT NOT NULL,
+      scope TEXT NOT NULL DEFAULT 'selected',
+      asset_filter TEXT NOT NULL DEFAULT 'all',
+      sources_json TEXT NOT NULL DEFAULT '[]',
+      file_path TEXT NOT NULL UNIQUE,
+      file_count INTEGER NOT NULL DEFAULT 0,
+      size_bytes BIGINT NOT NULL DEFAULT 0,
+      sha256_hash TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'running',
+      error_text TEXT NOT NULL DEFAULT '',
+      verified_at TEXT DEFAULT NULL,
+      created_by TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_asset_backups_created ON asset_backups(created_at DESC);
+
     CREATE TABLE IF NOT EXISTS app_settings (
       key TEXT PRIMARY KEY,
       value_json TEXT NOT NULL,
@@ -458,6 +476,15 @@ export async function initDatabase(config, { seedDefaults = true } = {}) {
   const insertSetting = db.prepare(`INSERT INTO app_settings (key, value_json, updated_at) VALUES (?, ?, ?) ON CONFLICT (key) DO NOTHING`);
   await insertSetting.run('ip_allowlist', JSON.stringify(['127.0.0.1', '::1']), now);
   await insertSetting.run('auto_remediate_global', JSON.stringify({ enabled: config.autoRemediateEnabled }), now);
+  await insertSetting.run('asset_backup_schedule', JSON.stringify({
+    enabled: false,
+    intervalHours: 24,
+    assetFilter: 'all',
+    includeLarge: false,
+    retentionCount: 7,
+    mirrorSubdir: '',
+    lastRunAt: null,
+  }), now);
 
   return db;
 }

@@ -13,6 +13,7 @@ import { handleDashboardRoutes } from './routes/dashboardRoutes.js';
 import { handleWebsiteRoutes } from './routes/websiteRoutes.js';
 import { handleSecurityRoutes } from './routes/securityRoutes.js';
 import { handleDatabaseRoutes } from './routes/databaseRoutes.js';
+import { handleAssetBackupRoutes } from './routes/assetBackupRoutes.js';
 import { handleInfraRoutes } from './routes/infraRoutes.js';
 import { handlePlaybookRoutes } from './routes/playbookRoutes.js';
 import { handleNpmConsoleRoutes } from './routes/npmConsoleRoutes.js';
@@ -75,6 +76,7 @@ export function createAppServer(overrides = {}) {
     handleWebsiteRoutes,
     handleSecurityRoutes,
     handleDatabaseRoutes,
+    handleAssetBackupRoutes,
     handleInfraRoutes,
     handlePlaybookRoutes,
   ];

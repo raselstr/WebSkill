@@ -8,6 +8,7 @@ import { collectHostMetrics } from '../collectors/hostCollector.js';
 import { evaluateAutoPlaybooks } from './remediationEngine.js';
 import { prune24hData } from './accessTracker.js';
 import { importProxyWebsites } from './websiteDiscovery.js';
+import { runScheduledAssetBackupIfDue } from './assetBackupService.js';
 
 export class MonitorLoop {
   constructor(db, config) {
@@ -93,6 +94,7 @@ export class MonitorLoop {
       const allDatabasesHealthy = dbResults.length === connectedDatabaseCount;
 
       const playbookExecutions = await evaluateAutoPlaybooks(this.db, this.config);
+      runScheduledAssetBackupIfDue(this.db, this.config).catch(() => {});
 
       this.lastSummary = {
         startedAt,
