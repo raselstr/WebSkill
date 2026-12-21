@@ -100,7 +100,7 @@ export async function handleDashboardRoutes(req, res, url, ctx) {
     const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
     const activeSince = new Date(Date.now() - 5 * 60 * 1000).toISOString();
     const [websites, checkStats, latestRun, monitorRuns, visitors, visitorStats, activeStats] = await Promise.all([
-      db.prepare('SELECT id, name, url, check_interval_sec, enabled, last_status, last_http_code, last_latency_ms, last_error, last_checked_at FROM websites ORDER BY name ASC').all(),
+      db.prepare('SELECT id, name, url, npm_proxy_id, check_interval_sec, enabled, last_status, last_http_code, last_latency_ms, last_error, last_checked_at FROM websites ORDER BY name ASC').all(),
       db.prepare(`SELECT website_id, COUNT(*) AS checks, SUM(ok) AS up_checks, MAX(checked_at) AS last_checked
         FROM website_checks WHERE checked_at >= ? GROUP BY website_id`).all(since),
       db.prepare('SELECT * FROM monitor_runs ORDER BY finished_at DESC LIMIT 1').get(),
@@ -112,6 +112,21 @@ export async function handleDashboardRoutes(req, res, url, ctx) {
         FROM access_events WHERE accessed_at >= ?`).get(since),
       db.prepare(`SELECT COUNT(DISTINCT visitor_key) AS visitors FROM access_events WHERE accessed_at >= ?`).get(activeSince),
     ]);
+    const websiteByProxyId = new Map();
+    for (const site of websites) {
+      if (site.npm_proxy_id !== null && site.npm_proxy_id !== undefined) {
+        websiteByProxyId.set(String(site.npm_proxy_id), site);
+      }
+    }
+    const visitorEvents = visitors.map((event) => {
+      const proxyMatch = String(event.asset_name || '').match(/^proxy-host-(\d+)(?:_access)?$/i);
+      const mappedWebsite = proxyMatch ? websiteByProxyId.get(proxyMatch[1]) : null;
+      return {
+        ...event,
+        website_name: mappedWebsite?.name || (proxyMatch ? `Proxy Host ${proxyMatch[1]}` : event.asset_name || event.source),
+        website_url: mappedWebsite?.url || '',
+      };
+    });
     const statsByWebsite = new Map(checkStats.map((row) => [Number(row.website_id), row]));
     const websiteHealth = websites.map((site) => {
       const stats = statsByWebsite.get(Number(site.id));
@@ -135,7 +150,7 @@ export async function handleDashboardRoutes(req, res, url, ctx) {
       latestRun,
       monitorRuns,
       websites: websiteHealth,
-      visitors,
+      visitors: visitorEvents,
       accessSummary: {
         requests24h: Number(visitorStats?.requests || 0),
         uniqueVisitors24h: Number(visitorStats?.visitors || 0),

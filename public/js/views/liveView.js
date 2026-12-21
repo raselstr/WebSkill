@@ -57,7 +57,10 @@ export async function renderLiveView(root, ctx) {
         caption: 'Permintaan dari access log AegisWeb dan Nginx dalam 24 jam terakhir',
         columns: [
           { label: 'Waktu', render: (event) => formatTime(event.accessed_at) },
-          { label: 'Website / sumber', render: (event) => event.asset_name || event.source },
+          { label: 'Website yang diakses', render: (event) => el('div', {},
+            el('strong', { text: event.website_name || event.asset_name || event.source }),
+            el('div', { className: 'muted', text: event.website_url || event.source })
+          ) },
           { label: 'IP', render: (event) => el('span', { className: 'mono', text: event.client_ip }) },
           { label: 'Penilaian permintaan', render: (event) => {
             const reportPath = /(?:^|\/)(?:laporan|lapor|reports?|aduan|pengaduan|submissions?|form)(?:\/|$)/i.test(event.path || '');
@@ -67,7 +70,7 @@ export async function renderLiveView(root, ctx) {
             if (Number(event.http_status) >= 400) return el('span', { className: 'badge neutral', text: 'Respons error' });
             return el('span', { className: 'badge neutral', text: 'Akses web' });
           } },
-          { label: 'Akun', render: (event) => event.username || (event.source === 'nginx' ? 'Tidak tercatat di access log' : 'Pengunjung tanpa akun') },
+          { label: 'Akun', render: (event) => event.username || (event.source === 'nginx' ? 'Tidak diketahui dari log' : 'Pengunjung tanpa akun') },
           { label: 'Lokasi perkiraan', render: (event) => [event.city, event.region, event.country].filter(Boolean).join(', ') || (event.source === 'nginx' ? 'GeoIP belum tersedia / jaringan privat' : 'Lokasi belum tersedia') },
           { label: 'Halaman', render: (event) => el('span', { className: 'mono', text: event.path }) },
           { label: 'Status', render: (event) => event.http_status || '-' },
@@ -109,7 +112,7 @@ export async function renderLiveView(root, ctx) {
         geoAttribution,
         connectionCard,
         el('section', { className: 'card' }, el('h2', { text: 'Kondisi semua website' }), websiteTable),
-        el('section', { className: 'card' }, el('h2', { text: 'Siapa yang mengakses' }), el('p', { className: 'muted', text: 'Identitas akun hanya muncul jika pengunjung masuk ke AegisWeb. Untuk pengunjung website lain, yang tersedia adalah IP, browser, halaman, dan lokasi perkiraan dari access log Nginx/NPM.' }), visitorTable),
+        el('section', { className: 'card' }, el('h2', { text: 'Siapa yang mengakses' }), el('p', { className: 'muted', text: 'Identitas akun hanya muncul jika pengunjung masuk ke AegisWeb. Untuk pengunjung website lain, yang tersedia adalah website tujuan, IP, browser, halaman, dan lokasi perkiraan dari access log Nginx/NPM. Jika domain belum bisa dicocokkan, nama Proxy Host akan ditampilkan.' }), visitorTable),
         el('section', { className: 'card' }, el('h2', { text: 'Riwayat pemeriksaan server' }), runTable)
       );
     } catch (err) {

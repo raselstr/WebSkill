@@ -10,8 +10,13 @@ export async function importProxyWebsites(db, node, proxyHosts = []) {
       const protocol = host.sslEnabled ? 'https' : 'http';
       const check = validateSafeHttpUrl(`${protocol}://${domain}/`);
       if (!check.ok) continue;
-      const exists = await db.prepare('SELECT id FROM websites WHERE url = ?').get(check.url);
-      if (exists) continue;
+      const exists = await db.prepare('SELECT id, npm_proxy_id FROM websites WHERE url = ?').get(check.url);
+      if (exists) {
+        if (!exists.npm_proxy_id && host.id) {
+          await db.prepare('UPDATE websites SET npm_proxy_id = ? WHERE id = ? AND npm_proxy_id IS NULL').run(host.id, exists.id);
+        }
+        continue;
+      }
       const forwardHost = String(host.forwardTarget || '').replace(/^https?:\/\//, '').split(':')[0];
       const containerName = validateContainerName(forwardHost) ? forwardHost : '';
       await db.prepare(`
