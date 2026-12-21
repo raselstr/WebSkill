@@ -164,6 +164,9 @@ deploy_full() {
     "test -d '$DEPLOY_REMOTE_DIR/.git' && git -C '$DEPLOY_REMOTE_DIR' remote get-url origin >/dev/null && docker compose version >/dev/null" \
     || fail "SSH, folder repository, remote Git, atau Docker Compose di server belum siap. Belum ada commit/push yang dilakukan."
 
+  say "Mengambil perubahan terbaru dari GitHub ke PC ini..."
+  git pull --ff-only origin "$branch" || fail "Pull GitHub gagal atau branch lokal dan GitHub bercabang. Selesaikan sinkronisasi Git dahulu; belum ada commit/push deploy yang dilakukan."
+
   git add -A
   if ! git diff --cached --quiet; then
     git commit -m "Deploy AegisWeb $(date '+%Y-%m-%d %H:%M:%S %z')"
