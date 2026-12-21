@@ -3,6 +3,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { analyzeNginxLines, upsertAlert } from '../services/threatAnalyzer.js';
 import { sanitizeLogText } from '../security/validators.js';
+import { getTrustedIps } from '../security/ipTrust.js';
 import { runNodeCommand } from '../services/sshExecutor.js';
 import { recordNginxAccessLines } from '../services/accessTracker.js';
 
@@ -50,6 +51,7 @@ export function parseNginxProxyConf(confContent, fileName = '') {
 }
 
 export async function collectNpmAndNginxState(node, db) {
+  const trustedIps = await getTrustedIps(db);
   const npmDataDir = node?.npm_data_dir || '';
   const nginxLogDir = node?.nginx_log_dir || '';
   const proxyHosts = [];
@@ -140,7 +142,7 @@ export async function collectNpmAndNginxState(node, db) {
           logSources.push({ file: full, lineCount: lines.length });
           const assetName = f.replace(/_(access|error)\.log$/, '');
           if (/access\.log$/.test(f)) await recordNginxAccessLines(db, lines, { assetName });
-          const alerts = analyzeNginxLines(lines, { assetName });
+          const alerts = analyzeNginxLines(lines, { assetName, trustedIps });
           allAlerts.push(...alerts);
           recentLogs.push(...lines.slice(-15).map((l) => ({ file: f, line: sanitizeLogText(l, 320) })));
         }
@@ -155,7 +157,7 @@ export async function collectNpmAndNginxState(node, db) {
         const lines = readTailLines(full);
         logSources.push({ file: full, lineCount: lines.length });
         if (/access\.log$/.test(f)) await recordNginxAccessLines(db, lines, { assetName: f.replace(/_access\.log$/, '') });
-        const alerts = analyzeNginxLines(lines, { assetName: f });
+        const alerts = analyzeNginxLines(lines, { assetName: f, trustedIps });
         allAlerts.push(...alerts);
         recentLogs.push(...lines.slice(-15).map((l) => ({ file: f, line: sanitizeLogText(l, 320) })));
       }
@@ -168,7 +170,7 @@ export async function collectNpmAndNginxState(node, db) {
         const lines = res.stdout.split(/\r?\n/);
         logSources.push({ file: `${node.host}:${nginxLogDir}`, lineCount: lines.length });
         await recordNginxAccessLines(db, lines, { assetName: `${node.host}:nginx` });
-        allAlerts.push(...analyzeNginxLines(lines, { assetName: `${node.host}:nginx` }));
+        allAlerts.push(...analyzeNginxLines(lines, { assetName: `${node.host}:nginx`, trustedIps }));
         recentLogs.push(...lines.slice(-30).map((l) => ({ file: 'remote-nginx', line: sanitizeLogText(l, 320) })));
       }
     }

@@ -162,6 +162,11 @@ export async function renderSecurityView(root, ctx) {
 
     clearAndAppend(
       listWrap,
+      el('section', { className: 'card' },
+        el('h2', { text: 'Cara membaca peringatan' }),
+        el('p', { text: 'Peringatan adalah petunjuk dari log, bukan kepastian bahwa serangan berhasil. Buka detail untuk melihat bukti dan penjelasan sebelum melakukan perubahan.' }),
+        el('p', { className: 'muted', text: 'Aktivitas dari PC lokal 192.168.66.235 tidak dinilai sebagai sumber ancaman.' })
+      ),
       filterForm,
       el('section', { className: 'card' },
         el('h2', { text: `Daftar Insiden & Kerentanan (${alerts.length})` }),

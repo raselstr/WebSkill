@@ -13,6 +13,7 @@ import {
   sanitizeLogText,
   isProtectedIp,
 } from '../security/validators.js';
+import { getTrustedIps } from '../security/ipTrust.js';
 import { upsertAlert } from '../services/threatAnalyzer.js';
 
 const execFileAsync = promisify(execFile);
@@ -66,6 +67,7 @@ export function analyzePgExfiltrationIndicators({
   prevSnapshot = null,
   currTotals = null,
   exposedPublicly = false,
+  trustedIps = [],
 }) {
   const alerts = [];
 
@@ -97,12 +99,13 @@ export function analyzePgExfiltrationIndicators({
     const query = String(act.query || '');
     const appName = String(act.application_name || '');
     const clientIp = String(act.client_addr || '').split('/')[0];
+    if (clientIp && isProtectedIp(clientIp, trustedIps)) continue;
     const isSuspiciousDump =
       /\bcopy\b[\s\S]*\bto\s+(program|stdout)\b/i.test(query) ||
       /pg_dump|pg_dumpall|psql/i.test(appName);
     const isExternalClient =
       clientIp &&
-      !isProtectedIp(clientIp) &&
+      !isProtectedIp(clientIp, trustedIps) &&
       !/^(10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.)/.test(clientIp);
 
     if (/\bcopy\b[\s\S]*\bto\s+program\b/i.test(query) || (isSuspiciousDump && isExternalClient)) {
@@ -345,6 +348,7 @@ export async function inspectPostgresTarget(target, config, db, { exposedPublicl
       prevSnapshot,
       currTotals: totals,
       exposedPublicly,
+      trustedIps: await getTrustedIps(db),
     });
 
     const securityScore = Math.max(20, 100 - alerts.reduce((s, a) => s + (a.severity === 'critical' ? 30 : a.severity === 'high' ? 18 : 8), 0));

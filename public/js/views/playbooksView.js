@@ -2,7 +2,7 @@ import { apiFetch } from '../api.js';
 import { el, clearAndAppend, createResponsiveTable, statusBadge, formatTime } from '../dom.js';
 
 export async function renderPlaybooksView(root, ctx) {
-  const [{ globalEnabled, allowlist, playbooks }, { runs }] = await Promise.all([
+  const [{ globalEnabled, playbooks }, { runs }] = await Promise.all([
     apiFetch('/api/playbooks'),
     apiFetch('/api/remediation-runs'),
   ]);
@@ -88,31 +88,6 @@ export async function renderPlaybooksView(root, ctx) {
     rows: playbooks,
   });
 
-  const allowForm = el(
-    'form',
-    {
-      className: 'card',
-      onSubmit: async (e) => {
-        e.preventDefault();
-        const fd = new FormData(e.currentTarget);
-        const ips = String(fd.get('allowlist') || '')
-          .split(/[\s,]+/)
-          .map((s) => s.trim())
-          .filter(Boolean);
-        try {
-          await apiFetch('/api/settings/allowlist', { method: 'PUT', body: { allowlist: ips } });
-          ctx.showToast('Allowlist IP aman berhasil disimpan!', 'ok');
-          ctx.navigateTo('playbooks');
-        } catch (err) {
-          ctx.showToast(err.message, 'danger');
-        }
-      },
-    },
-    el('h2', { text: 'Allowlist IP Terpercaya (Anti Salah Blokir)' }),
-    el('div', { className: 'field' }, el('label', { for: 'allow-ips', text: 'Daftar IP / CIDR (pisahkan dengan koma atau baris baru)' }), el('textarea', { id: 'allow-ips', name: 'allowlist', rows: 2, text: allowlist.join(', ') })),
-    el('div', { className: 'btn-row' }, el('button', { type: 'submit', className: 'btn-primary', text: 'Simpan Allowlist' }))
-  );
-
   const runsTable = createResponsiveTable({
     caption: 'Log eksekusi remediasi manual dan otomatis',
     columns: [
@@ -130,7 +105,6 @@ export async function renderPlaybooksView(root, ctx) {
     root,
     masterCard,
     el('section', { className: 'card' }, el('h2', { text: 'Aturan Playbook Otomatis' }), pbTable),
-    allowForm,
     el('section', { className: 'card' }, el('h2', { text: 'Riwayat Eksekusi Remediasi' }), runsTable)
   );
 }

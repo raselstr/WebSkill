@@ -4,6 +4,15 @@ import { el, clearAndAppend, createResponsiveTable, severityBadge, statusBadge, 
 export async function renderOverviewView(root, ctx) {
   const data = await apiFetch('/api/overview');
 
+  const gettingStarted = el(
+    'section',
+    { className: 'card', 'aria-label': 'Cara membaca halaman' },
+    el('h2', { text: 'Mulai dari ringkasan ini' }),
+    el('p', { text: 'Angka di bawah membantu melihat apakah website dan server berjalan normal. Jika ada peringatan, buka detailnya dulu sebelum mengambil tindakan.' }),
+    el('p', { className: 'muted', text: 'Peringatan adalah petunjuk untuk diperiksa, bukan bukti pasti bahwa seseorang menyerang.' }),
+    el('p', { className: 'muted', text: 'PC lokal Anda (192.168.66.235) dilindungi dan tidak dihitung sebagai sumber ancaman.' })
+  );
+
   document.getElementById('topbar-score').textContent = `${data.postureScore}/100`;
   const alertPill = document.getElementById('nav-alert-count');
   if (data.openAlertsCount > 0) {
@@ -40,31 +49,31 @@ export async function renderOverviewView(root, ctx) {
     el(
       'article',
       { className: 'card' },
-      el('span', { className: 'muted', text: 'Skor Postur Keamanan' }),
+      el('span', { className: 'muted', text: 'Kondisi umum' }),
       el('div', { className: `kpi-value`, text: `${data.postureScore}/100` }),
-      el('span', { className: `badge ${scoreCls}`, text: data.postureScore >= 85 ? 'Aman Terkendali' : data.postureScore >= 60 ? 'Perlu Perhatian' : 'Berisiko Tinggi' }),
-      el('p', { className: 'muted', text: data.postureScoreBasis })
+      el('span', { className: `badge ${scoreCls}`, text: data.postureScore >= 85 ? 'Berjalan baik' : data.postureScore >= 60 ? 'Perlu dilihat' : 'Perlu diperiksa' }),
+      el('p', { className: 'muted', text: 'Ringkasan dari pemeriksaan website, database, dan server. Skor bukan kepastian bebas ancaman.' })
     ),
     el(
       'article',
       { className: 'card' },
-      el('span', { className: 'muted', text: 'Insiden Terbuka' }),
+      el('span', { className: 'muted', text: 'Peringatan yang perlu dilihat' }),
       el('div', { className: 'kpi-value', text: String(data.openAlertsCount) }),
-      el('span', { className: 'muted', text: `Kritis: ${data.alertCounts.critical || 0} • Tinggi: ${data.alertCounts.high || 0} • Sedang: ${data.alertCounts.medium || 0}` })
+      el('span', { className: 'muted', text: 'Buka “Peringatan” untuk membaca penyebabnya.' })
     ),
     el(
       'article',
       { className: 'card' },
-      el('span', { className: 'muted', text: 'Status Website' }),
+      el('span', { className: 'muted', text: 'Website yang berjalan' }),
       el('div', { className: 'kpi-value', text: `${data.websitesSummary.healthy}/${data.websitesSummary.total}` }),
-      el('span', { className: 'muted', text: `Down: ${data.websitesSummary.down} • Terganggu: ${data.websitesSummary.degraded}` })
+      el('span', { className: 'muted', text: `${data.websitesSummary.down} tidak dapat dibuka • ${data.websitesSummary.degraded} sedang bermasalah` })
     ),
     el(
       'article',
       { className: 'card' },
-      el('span', { className: 'muted', text: 'Database & IP Diblokir' }),
-      el('div', { className: 'kpi-value', text: `${data.databasesSummary.connected}/${data.databasesSummary.total} DB` }),
-      el('span', { className: 'muted', text: `IP Aktif Diblokir: ${data.blockedIpsCount} • Auto-Mitigasi: ${data.autoRemediateEnabled ? 'ON' : 'OFF'}` })
+      el('span', { className: 'muted', text: 'Database yang terhubung' }),
+      el('div', { className: 'kpi-value', text: `${data.databasesSummary.connected}/${data.databasesSummary.total}` }),
+      el('span', { className: 'muted', text: 'Database yang terhubung / seluruh database terdaftar' })
     )
   );
 
@@ -74,14 +83,14 @@ export async function renderOverviewView(root, ctx) {
     el(
       'div',
       { className: 'card-header' },
-      el('h2', { text: 'Uji Deteksi & Simulasi Serangan (Security Drill)' }),
+      el('h2', { text: 'Latihan deteksi (simulasi)' }),
       el(
         'div',
         { className: 'btn-row' },
         el('button', {
           type: 'button',
           className: 'btn-primary',
-          text: 'Jalankan Simulasi Serangan',
+          text: 'Jalankan latihan',
           onClick: async () => {
             const res = await apiFetch('/api/drill/run', { method: 'POST' });
             ctx.showToast(`Simulasi menyuntikkan ${res.totalInjected} skenario ancaman (SQLi, .env 200, DB Theft, Container OOM)`, 'warn');
@@ -92,7 +101,7 @@ export async function renderOverviewView(root, ctx) {
           ? el('button', {
               type: 'button',
               className: 'btn-secondary',
-              text: `Bersihkan Simulasi (${data.simulationCount})`,
+              text: `Hapus hasil latihan (${data.simulationCount})`,
               onClick: async () => {
                 await apiFetch('/api/drill/clear', { method: 'DELETE' });
                 ctx.showToast('Data simulasi dibersihkan', 'ok');
@@ -104,7 +113,7 @@ export async function renderOverviewView(root, ctx) {
     ),
     el('p', {
       className: 'muted',
-      text: 'Gunakan tombol di atas untuk menguji seluruh sensor deteksi (SQL Injection, kebocoran .env, pencurian database COPY/pg_dump, dan container crash) beserta panduan manual & remediasi otomatis tanpa mengganggu produksi.',
+      text: 'Latihan ini membuat contoh peringatan palsu agar Anda bisa melihat cara kerja menu. Latihan tidak menyerang website sungguhan. Hapus hasil latihan setelah selesai.',
     })
   );
 
@@ -127,8 +136,8 @@ export async function renderOverviewView(root, ctx) {
     el(
       'div',
       { className: 'card-header' },
-      el('h2', { text: 'Insiden & Error Aktif Prioritas' }),
-      el('button', { type: 'button', className: 'btn-secondary btn-sm', text: 'Lihat Semua Insiden', onClick: () => ctx.navigateTo('security') })
+      el('h2', { text: 'Peringatan terbaru' }),
+      el('button', { type: 'button', className: 'btn-secondary btn-sm', text: 'Lihat semua peringatan', onClick: () => ctx.navigateTo('security') })
     ),
     alertsTable
   );
@@ -197,5 +206,5 @@ export async function renderOverviewView(root, ctx) {
     )
   );
 
-  clearAndAppend(root, websiteIssueNotice, kpis, drillCard, alertsCard, assetsSummaryCard, runsCard);
+  clearAndAppend(root, gettingStarted, websiteIssueNotice, kpis, alertsCard, assetsSummaryCard, drillCard, runsCard);
 }

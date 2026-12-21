@@ -11,15 +11,15 @@ import { renderSettingsView } from './views/settingsView.js';
 import { renderLiveView } from './views/liveView.js';
 
 const VIEW_META = {
-  overview: { title: 'Ringkasan Keamanan', subtitle: 'Status kesehatan website, ancaman siber, database, dan container secara real-time.', render: renderOverviewView },
-  live: { title: 'Live Website & Pengunjung', subtitle: 'Pantau koneksi website dan pengunjung yang tercatat selama 24 jam terakhir.', render: renderLiveView },
-  websites: { title: 'Website & Nginx/NPM', subtitle: 'Kelola seluruh website, pantau uptime, SSL, HTTP error, dan hardening Nginx Proxy Manager.', render: renderWebsitesView },
-  security: { title: 'Ancaman & Serangan', subtitle: 'Deteksi SQLi, XSS, pemindai .env, brute-force, serta panduan manual & blokir otomatis.', render: renderSecurityView },
-  database: { title: 'Database & Anti-Theft', subtitle: 'Pantau pencurian/eksfiltrasi PostgreSQL & Redis, aktifitas query, role, SQL inspector, dan backup terverifikasi.', render: renderDatabaseView },
-  assets: { title: 'Backup Aset & Foto (.zip)', subtitle: 'Buat, verifikasi, dan unduh arsip ZIP file PDF, dokumen, serta foto dari seluruh website sekaligus atau per aplikasi.', render: renderAssetsView },
-  infra: { title: 'Docker, npm & Server', subtitle: 'Kontrol container Docker, audit dependensi Node.js/npm & Django, serta metrik firewall/SSH host.', render: renderInfraView },
-  playbooks: { title: 'Otomatisasi & Playbook', subtitle: 'Atur aturan mitigasi otomatis, mode dry-run, allowlist IP aman, dan riwayat eksekusi.', render: renderPlaybooksView },
-  settings: { title: 'Node, 2FA & Audit Log', subtitle: 'Konfigurasi server node lokal/SSH, pengguna RBAC, TOTP 2FA, tema, dan verifikasi audit log.', render: renderSettingsView },
+  overview: { title: 'Ringkasan', subtitle: 'Lihat kondisi website dan server. Mulai dari sini jika Anda belum yakin menu mana yang dibuka.', render: renderOverviewView },
+  live: { title: 'Pengunjung', subtitle: 'Lihat aktivitas pengunjung yang tercatat di website selama 24 jam terakhir.', render: renderLiveView },
+  websites: { title: 'Website', subtitle: 'Periksa apakah website bisa dibuka dan apakah sertifikat HTTPS masih berlaku.', render: renderWebsitesView },
+  security: { title: 'Peringatan', subtitle: 'Baca hal yang perlu diperiksa. Peringatan belum tentu berarti serangan berhasil.', render: renderSecurityView },
+  database: { title: 'Database', subtitle: 'Periksa koneksi dan kondisi penyimpanan data aplikasi.', render: renderDatabaseView },
+  assets: { title: 'File & Foto', subtitle: 'Buat dan unduh salinan file website.', render: renderAssetsView },
+  infra: { title: 'Server & Aplikasi', subtitle: 'Lihat kondisi server dan aplikasi yang berjalan di dalamnya.', render: renderInfraView },
+  playbooks: { title: 'Aturan Otomatis', subtitle: 'Atur tindakan yang dapat dijalankan otomatis saat kondisi tertentu terdeteksi.', render: renderPlaybooksView },
+  settings: { title: 'Pengaturan', subtitle: 'Atur akun, keamanan masuk, server, dan tampilan aplikasi.', render: renderSettingsView },
 };
 
 export const appState = {

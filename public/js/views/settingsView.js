@@ -7,10 +7,43 @@ export async function renderSettingsView(root, ctx) {
     apiFetch('/api/nodes'),
     apiFetch('/api/audit-logs'),
     apiFetch('/api/audit-logs/verify'),
+    apiFetch('/api/playbooks'),
   ];
   if (isAdmin) requests.push(apiFetch('/api/users'));
 
-  const [{ nodes }, { logs }, integrity, usersRes] = await Promise.all(requests);
+  const [nodesRes, logsRes, integrity, trustSettings, usersRes] = await Promise.all(requests);
+  const { nodes } = nodesRes;
+  const { logs } = logsRes;
+
+  const trustedIpForm = isAdmin ? el(
+    'form',
+    {
+      className: 'card',
+      onSubmit: async (e) => {
+        e.preventDefault();
+        const ips = String(new FormData(e.currentTarget).get('allowlist') || '')
+          .split(/[\s,]+/)
+          .map((value) => value.trim())
+          .filter(Boolean);
+        try {
+          await apiFetch('/api/settings/allowlist', { method: 'PUT', body: { allowlist: ips } });
+          ctx.showToast('Daftar IP aman berhasil disimpan.', 'ok');
+          ctx.navigateTo('settings');
+        } catch (err) {
+          ctx.showToast(err.message, 'danger');
+        }
+      },
+    },
+    el('h2', { text: 'IP yang dianggap aman' }),
+    el('p', { text: 'Alamat di sini tidak akan memicu peringatan ancaman saat log server diperiksa, dan tidak bisa diblokir oleh tindakan otomatis.' }),
+    el('p', { className: 'muted', text: 'Masukkan satu IP atau jaringan per baris. Contoh: 192.168.66.235. Localhost sudah aman otomatis.' }),
+    el('div', { className: 'field' },
+      el('label', { for: 'trusted-ip-list', text: 'Daftar IP aman' }),
+      el('textarea', { id: 'trusted-ip-list', name: 'allowlist', rows: 4, text: (trustSettings.allowlist || []).join('\n'), 'aria-describedby': 'trusted-ip-help' }),
+      el('span', { id: 'trusted-ip-help', className: 'hint', text: 'Bisa juga menggunakan jaringan, misalnya 192.168.66.0/24. Pisahkan dengan baris baru atau koma.' })
+    ),
+    el('button', { type: 'submit', className: 'btn-primary', text: 'Simpan IP aman' })
+  ) : null;
 
   // Tri-state Theme Preference (following modern-web-guidance dark-mode-toggle)
   const storedTheme = localStorage.getItem('aegis-color-scheme') || 'system';
@@ -297,6 +330,7 @@ export async function renderSettingsView(root, ctx) {
     root,
     themeCard,
     twoFaCard,
+    trustedIpForm,
     el('section', { className: 'card' }, el('h2', { text: 'Server Nodes (Lokal & Remote SSH)' }), addNodeForm, nodesTable),
     usersCard,
     auditCard

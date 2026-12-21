@@ -5,7 +5,7 @@ const PG_IDENT_RE = /^[a-zA-Z_][a-zA-Z0-9_$-]{0,62}$/;
 const HOSTNAME_RE = /^(?=.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)*[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$/;
 const USERNAME_RE = /^[a-zA-Z0-9_.-]{3,40}$/;
 
-// The user's scheduled SSH backup client must never be classified as a threat.
+// Local checks from the user's PC/network must never be treated as attacks.
 const PROTECTED_IPS = new Set(['127.0.0.1', '::1', '0.0.0.0', '::', '192.168.66.235']);
 
 export function validateUsername(username) {
@@ -43,9 +43,42 @@ export function isValidIpOrCidr(input) {
   return ver === 4 ? prefix >= 8 && prefix <= 32 : prefix >= 32 && prefix <= 128;
 }
 
-export function isProtectedIp(ip) {
-  const clean = String(ip || '').trim().split('/')[0];
-  return PROTECTED_IPS.has(clean) || clean.startsWith('127.');
+function ipNumber(ip) {
+  if (net.isIP(ip) === 4) {
+    return { bits: 32, value: ip.split('.').reduce((n, part) => (n << 8n) | BigInt(part), 0n) };
+  }
+  if (net.isIP(ip) !== 6) return null;
+  let input = ip.toLowerCase().split('%')[0];
+  if (input.includes('.')) {
+    const lastColon = input.lastIndexOf(':');
+    const octets = input.slice(lastColon + 1).split('.').map(Number);
+    input = `${input.slice(0, lastColon)}:${((octets[0] << 8) | octets[1]).toString(16)}:${((octets[2] << 8) | octets[3]).toString(16)}`;
+  }
+  const halves = input.split('::');
+  const left = halves[0] ? halves[0].split(':') : [];
+  const right = halves.length > 1 && halves[1] ? halves[1].split(':') : [];
+  const groups = [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right];
+  if (groups.length !== 8) return null;
+  return { bits: 128, value: groups.reduce((n, part) => (n << 16n) | BigInt(`0x${part || '0'}`), 0n) };
+}
+
+function matchesNetwork(address, network) {
+  const [base, prefixText] = String(network).split('/');
+  const candidate = ipNumber(address);
+  const start = ipNumber(base);
+  if (!candidate || !start || candidate.bits !== start.bits) return false;
+  const prefix = prefixText === undefined ? start.bits : Number(prefixText);
+  if (!Number.isInteger(prefix) || prefix < 0 || prefix > start.bits) return false;
+  const hostBits = BigInt(start.bits - prefix);
+  const mask = ((1n << BigInt(start.bits)) - 1n) ^ ((1n << hostBits) - 1n);
+  return (candidate.value & mask) === (start.value & mask);
+}
+
+export function isProtectedIp(ip, trustedIps = []) {
+  let clean = String(ip || '').trim().split('/')[0];
+  if (clean.startsWith('::ffff:')) clean = clean.slice('::ffff:'.length);
+  return PROTECTED_IPS.has(clean) || clean.startsWith('127.') ||
+    (Array.isArray(trustedIps) && trustedIps.some((network) => matchesNetwork(clean, network)));
 }
 
 export function validateContainerName(name) {

@@ -176,7 +176,7 @@ function normalizeInspectionText(raw) {
   return `${raw} ${decoded}`;
 }
 
-export function analyzeNginxLines(lines, { assetName = 'nginx', isSimulation = false } = {}) {
+export function analyzeNginxLines(lines, { assetName = 'nginx', isSimulation = false, trustedIps = [] } = {}) {
   const ipBuckets = new Map();
   const errorCounts = { http5xx: 0, http4xx: 0, badGateway: 0, samples5xx: [] };
   const attackFindings = new Map();
@@ -213,7 +213,7 @@ export function analyzeNginxLines(lines, { assetName = 'nginx', isSimulation = f
       errorCounts.http4xx += 1;
     }
 
-    if (isValidIp(ip) && !isProtectedIp(ip)) {
+    if (isValidIp(ip) && !isProtectedIp(ip, trustedIps)) {
       const stats = ipBuckets.get(ip) || { total: 0, errors4xx: 0, successfulResponses: 0, login401: 0, loginSuccess: 0, paths: new Set() };
       stats.total += 1;
       if (parsed.status >= 400 && parsed.status < 500) stats.errors4xx += 1;
@@ -241,7 +241,7 @@ export function analyzeNginxLines(lines, { assetName = 'nginx', isSimulation = f
           sig.regex.test(queryText) && !sig.regex.test(pathAndAgentText)) {
         continue;
       }
-      if (sig.regex.test(signatureText)) {
+      if (!isProtectedIp(ip, trustedIps) && sig.regex.test(signatureText)) {
         const strongPattern = STRONG_ATTACK_SIGNATURES[sig.id];
         const strongHit = Boolean(strongPattern?.test(signatureText));
         const likelyFallback = sig.id === 'secret_probe' && parsed.status === 200 && parsed.bytes > 0 &&

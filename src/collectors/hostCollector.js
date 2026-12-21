@@ -3,8 +3,10 @@ import os from 'node:os';
 import { runNodeCommand } from '../services/sshExecutor.js';
 import { upsertAlert } from '../services/threatAnalyzer.js';
 import { isValidIp, isProtectedIp } from '../security/validators.js';
+import { getTrustedIps } from '../security/ipTrust.js';
 
 export async function collectHostMetrics(node, db) {
+  const trustedIps = await getTrustedIps(db);
   const isLocal = !node || node.mode === 'local';
   const metrics = {
     hostname: isLocal ? os.hostname() : node.host,
@@ -82,7 +84,7 @@ export async function collectHostMetrics(node, db) {
       const ipCounts = new Map();
       for (const l of tailLines) {
         const m = l.match(/(?:Failed password|Invalid user).*?\bfrom\s+([0-9a-fA-F.:]+)/);
-        if (m && isValidIp(m[1]) && !isProtectedIp(m[1])) {
+        if (m && isValidIp(m[1]) && !isProtectedIp(m[1], trustedIps)) {
           ipCounts.set(m[1], (ipCounts.get(m[1]) || 0) + 1);
         }
       }

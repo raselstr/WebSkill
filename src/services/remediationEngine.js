@@ -10,6 +10,7 @@ import {
   sanitizeLogText,
 } from '../security/validators.js';
 import { appendAuditLog } from '../db/auditLog.js';
+import { getTrustedIps } from '../security/ipTrust.js';
 import { runLocalCommand, runNodeCommand } from './sshExecutor.js';
 import { controlDockerContainer } from '../collectors/dockerCollector.js';
 import { generateNginxSecuritySnippet } from '../collectors/nginxCollector.js';
@@ -21,12 +22,6 @@ import {
 } from '../collectors/postgresCollector.js';
 
 const SEVERITY_RANK = { low: 1, medium: 2, high: 3, critical: 4 };
-
-export async function getIpAllowlist(db) {
-  const row = await db.prepare("SELECT value_json FROM app_settings WHERE key = 'ip_allowlist'").get();
-  const parsed = parseSafeJson(row?.value_json, ['127.0.0.1', '::1']);
-  return Array.isArray(parsed) ? parsed : ['127.0.0.1', '::1'];
-}
 
 export async function executeRemediationAction({
   db,
@@ -57,8 +52,8 @@ export async function executeRemediationAction({
       case 'BLOCK_IP_FIREWALL': {
         const ip = String(target || '').trim();
         if (!isValidIpOrCidr(ip)) throw new Error('Alamat IP atau CIDR tidak valid');
-        const allowlist = await getIpAllowlist(db);
-        if (isProtectedIp(ip) || allowlist.includes(ip) || (actorIp && ip === actorIp)) {
+        const allowlist = await getTrustedIps(db);
+        if (isProtectedIp(ip, allowlist) || (actorIp && ip === actorIp)) {
           throw new Error(`IP ${ip} adalah alamat terlindungi, ada di allowlist, atau merupakan IP sesi Anda`);
         }
         commandPreview = `sudo ufw insert 1 deny from ${ip} comment "AegisWeb" && update aegis-blocklist.conf && nginx -s reload`;
@@ -91,8 +86,8 @@ export async function executeRemediationAction({
       case 'BLOCK_IP_NPM': {
         const ip = String(target || '').trim();
         if (!isValidIpOrCidr(ip)) throw new Error('Alamat IP atau CIDR tidak valid');
-        const allowlist = await getIpAllowlist(db);
-        if (isProtectedIp(ip) || allowlist.includes(ip) || (actorIp && ip === actorIp)) {
+        const allowlist = await getTrustedIps(db);
+        if (isProtectedIp(ip, allowlist) || (actorIp && ip === actorIp)) {
           throw new Error(`IP ${ip} adalah alamat terlindungi, ada di allowlist, atau merupakan IP sesi Anda`);
         }
         commandPreview = `Tambahkan deny ${ip} ke NPM server_proxy.conf, uji konfigurasi, lalu reload Nginx`;
