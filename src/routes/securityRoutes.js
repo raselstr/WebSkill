@@ -3,6 +3,7 @@ import { isValidIpOrCidr, parseSafeJson } from '../security/validators.js';
 import { executeRemediationAction } from '../services/remediationEngine.js';
 import { upsertAlert } from '../services/threatAnalyzer.js';
 import { appendAuditLog } from '../db/auditLog.js';
+import { lookupGeoIp } from '../services/geoIp.js';
 import { ApiError, sendJson, readJsonBody, requireAuth, requireRole, requireStepUp } from './httpHelpers.js';
 
 function ipValue(address) {
@@ -65,12 +66,19 @@ export async function handleSecurityRoutes(req, res, url, ctx) {
       ORDER BY CASE severity WHEN 'critical' THEN 1 WHEN 'high' THEN 2 WHEN 'medium' THEN 3 ELSE 4 END, last_seen_at DESC
       LIMIT 200
     `;
-    const alerts = (await db.prepare(sql).all(...params)).map((a) => ({
-      ...a,
-      technicalEvidence: parseSafeJson(a.technical_evidence_json, {}),
-      manualSteps: parseSafeJson(a.manual_steps_json, []),
-      autoActions: parseSafeJson(a.auto_actions_json, []),
-    }));
+    const alerts = (await db.prepare(sql).all(...params)).map((a) => {
+      const technicalEvidence = parseSafeJson(a.technical_evidence_json, {});
+      const sourceIp = technicalEvidence.attackerIp || technicalEvidence.clientAddr || '';
+      const location = sourceIp ? lookupGeoIp(sourceIp) : {};
+      return {
+        ...a,
+        technicalEvidence,
+        sourceIp,
+        sourceLocation: [location.city, location.region, location.country].filter(Boolean).join(', '),
+        manualSteps: parseSafeJson(a.manual_steps_json, []),
+        autoActions: parseSafeJson(a.auto_actions_json, []),
+      };
+    });
     return sendJson(res, 200, { alerts });
   }
 

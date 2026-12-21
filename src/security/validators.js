@@ -5,7 +5,8 @@ const PG_IDENT_RE = /^[a-zA-Z_][a-zA-Z0-9_$-]{0,62}$/;
 const HOSTNAME_RE = /^(?=.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)*[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$/;
 const USERNAME_RE = /^[a-zA-Z0-9_.-]{3,40}$/;
 
-const PROTECTED_IPS = new Set(['127.0.0.1', '::1', '0.0.0.0', '::']);
+// The user's scheduled SSH backup client must never be classified as a threat.
+const PROTECTED_IPS = new Set(['127.0.0.1', '::1', '0.0.0.0', '::', '192.168.66.235']);
 
 export function validateUsername(username) {
   return typeof username === 'string' && USERNAME_RE.test(username);

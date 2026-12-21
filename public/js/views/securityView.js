@@ -89,8 +89,10 @@ export async function renderSecurityView(root, ctx) {
         { label: 'Keparahan', render: (a) => severityBadge(a.severity) },
         { label: 'Kategori', key: 'category' },
         { label: 'Aset', key: 'asset_name' },
+        { label: 'IP Sumber', render: (a) => a.sourceIp || 'Tidak tersedia pada bukti' },
+        { label: 'Lokasi', render: (a) => a.sourceLocation || (a.sourceIp ? 'Lokasi tidak diketahui' : 'Tidak berlaku / tidak tercatat') },
         { label: 'Status', render: (a) => statusBadge(a.status) },
-        { label: 'Muncul', render: (a) => `${a.occurrence_count}x (${formatTime(a.last_seen_at)})` },
+        { label: 'Tanggal Kejadian', render: (a) => el('div', {}, el('div', { text: formatTime(a.first_seen_at) }), el('div', { className: 'muted', text: `Terakhir: ${formatTime(a.last_seen_at)} • ${a.occurrence_count}x` })) },
         {
           label: 'Penanganan',
           render: (a) =>
@@ -163,7 +165,7 @@ export async function renderSecurityView(root, ctx) {
       filterForm,
       el('section', { className: 'card' },
         el('h2', { text: `Daftar Insiden & Kerentanan (${alerts.length})` }),
-        el('p', { className: 'muted', text: 'Pengiriman form laporan yang berhasil tidak dianggap serangan hanya karena isi query mirip payload. Log Nginx tidak menyimpan isi form atau identitas akun pada website lain, jadi penilaian ini menunjukkan pola permintaan, bukan memastikan niat orang.' }),
+        el('p', { className: 'muted', text: 'Pengiriman form laporan yang berhasil tidak dianggap serangan hanya karena isi query mirip payload. Lokasi berasal dari database GeoIP lokal dan dapat kosong. HTTP 5xx adalah gangguan layanan, bukan bukti serangan; lonjakan pembacaan PostgreSQL tidak mencatat IP sumber sehingga perlu dibandingkan dengan jadwal backup.' }),
         alertsTable
       ),
       el('section', { className: 'card' }, el('h2', { text: 'Firewall & Nginx IP Blocklist' }), blockForm, blockTable)
